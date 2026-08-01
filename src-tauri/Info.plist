@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>MORI necesita el micrófono para reconocimiento de voz, conversación y dictado inteligente.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>MORI usa reconocimiento de voz para conversar contigo y dictar a Cursor.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>MORI usa tu ubicación para saber dónde estás, darte el clima local y ayudarte mientras te mueves.</string>
+  <key>NSLocationUsageDescription</key>
+  <string>MORI usa tu ubicación para clima y contexto local.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>MORI controla apps del Mac (abrir, enfocar, volumen, capturas) mediante Automatización.</string>
+</dict>
+</plist>

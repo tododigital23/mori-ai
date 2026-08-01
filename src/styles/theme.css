@@ -1,0 +1,158 @@
+@import "tailwindcss";
+
+:root {
+  --mori-bg-0: #05080f;
+  --mori-bg-1: #0a1220;
+  --mori-bg-2: #101c30;
+  --mori-panel: rgba(12, 22, 40, 0.72);
+  --mori-border: rgba(86, 196, 255, 0.22);
+  --mori-cyan: #4fd1ff;
+  --mori-cyan-dim: #2a8fb8;
+  --mori-teal: #3dffc5;
+  --mori-amber: #ffc857;
+  --mori-rose: #ff6b8a;
+  --mori-text: #e8f4ff;
+  --mori-muted: #8aa4bc;
+  --mori-danger: #ff5d6c;
+  --mori-font-display: "Orbitron", sans-serif;
+  --mori-font-body: "Outfit", sans-serif;
+  --mori-font-mono: "JetBrains Mono", monospace;
+  --mori-glow: 0 0 24px rgba(79, 209, 255, 0.25);
+  --mori-grid: linear-gradient(rgba(79, 209, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(79, 209, 255, 0.04) 1px, transparent 1px);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--mori-font-body);
+  color: var(--mori-text);
+  background:
+    radial-gradient(1200px 600px at 10% -10%, rgba(79, 209, 255, 0.12), transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, rgba(61, 255, 197, 0.08), transparent 50%),
+    linear-gradient(160deg, var(--mori-bg-0), var(--mori-bg-1) 45%, #071018);
+  overflow: hidden;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background-image: var(--mori-grid);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse at center, black 30%, transparent 80%);
+  pointer-events: none;
+  opacity: 0.55;
+  z-index: 0;
+}
+
+#root {
+  position: relative;
+  z-index: 1;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(79, 209, 255, 0.25);
+  border-radius: 999px;
+}
+
+@keyframes mori-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+
+@keyframes mori-scan {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes mori-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mori-panel {
+  background: var(--mori-panel);
+  border: 1px solid var(--mori-border);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--mori-glow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.mori-btn {
+  font-family: var(--mori-font-body);
+  border: 1px solid var(--mori-border);
+  background: linear-gradient(180deg, rgba(79, 209, 255, 0.16), rgba(79, 209, 255, 0.05));
+  color: var(--mori-text);
+  border-radius: 10px;
+  padding: 0.55rem 1rem;
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s, transform 0.15s;
+}
+
+.mori-btn:hover {
+  border-color: rgba(79, 209, 255, 0.55);
+  box-shadow: var(--mori-glow);
+}
+
+.mori-btn:active {
+  transform: translateY(1px);
+}
+
+.mori-btn-primary {
+  background: linear-gradient(135deg, rgba(79, 209, 255, 0.35), rgba(61, 255, 197, 0.2));
+  border-color: rgba(79, 209, 255, 0.45);
+}
+
+.mori-input {
+  width: 100%;
+  background: rgba(5, 12, 22, 0.75);
+  border: 1px solid var(--mori-border);
+  border-radius: 12px;
+  color: var(--mori-text);
+  padding: 0.75rem 1rem;
+  font-family: var(--mori-font-body);
+  outline: none;
+}
+
+.mori-input:focus {
+  border-color: rgba(79, 209, 255, 0.65);
+  box-shadow: 0 0 0 3px rgba(79, 209, 255, 0.12);
+}
+
+.mori-label {
+  display: block;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mori-muted);
+  margin-bottom: 0.4rem;
+}
