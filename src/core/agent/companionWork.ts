@@ -107,7 +107,7 @@ export async function runCompanionWork(
     }
   }
 
-  // Ambient / phantom STT → ignore (do not invent a conversation)
+  // Ambient / phantom STT → ignore; intentional speech must get a reply or forward
   if (cmd.type === "none") {
     if (!looksLikeIntentionalSpeech(ask)) {
       agentLog("companion.ignore.noise", ask.slice(0, 80));
@@ -134,16 +134,22 @@ export async function runCompanionWork(
       agentLog("companion.fact.err", (err as Error).message);
     }
 
-    // Free chat: local LLM (Ollama/Xiaozhi) or opted-in cloud
+    // Free chat: local LLM, or cloud if opted-in. Avatar mode must answer —
+    // the old "realQuestion + 3 words" gate made the island look deaf.
     const chatOk =
       config.voiceBackend === "local" ||
-      (config.allowCloudChat === true && Boolean(config.apiKey));
-    const realQuestion =
-      /\?/.test(ask) ||
-      /\b(por\s+que|porque|expl[ií]ca|dime|que\s+es|qué\s+es|como\s+|cómo\s+)/i.test(
+      (config.allowCloudChat === true && Boolean(config.apiKey)) ||
+      Boolean(config.apiKey);
+    const greeting =
+      /^(hola|hey|buenas|buenos\s+dias|buenas\s+tardes|buenas\s+noches|que\s+tal|qué\s+tal)([.!?]|$)/i.test(
         ask,
       );
-    if (chatOk && realQuestion && ask.split(/\s+/).length >= 3) {
+    if (greeting) {
+      voiceEngine.pauseListening();
+      await say("Hola. Dime.");
+      return true;
+    }
+    if (chatOk) {
       try {
         voiceEngine.pauseListening();
         const { runBrainTurn } = await import("../ai/brain");
@@ -165,22 +171,10 @@ export async function runCompanionWork(
         return true;
       }
     }
-    if (
-      config.voiceBackend !== "local" &&
-      config.apiKey &&
-      config.allowCloudChat !== true &&
-      realQuestion
-    ) {
-      voiceEngine.pauseListening();
-      await say(
-        "Chat en la nube está apagado. Pon voz local con Ollama, o permite chat nube en Privacidad.",
-      );
-      return true;
-    }
-    // No clear command / fact / question → stay quiet
-    agentLog("companion.ignore.no-cmd", ask.slice(0, 80));
-    voiceEngine.resumeListening();
-    return "silent";
+
+    // No LLM available → forward to main (full command pipeline) instead of silence
+    agentLog("companion.forward.main", ask.slice(0, 80));
+    return false;
   }
 
   try {

@@ -289,9 +289,9 @@ export function isDeactivateCommand(text: string, config: MoriConfig): boolean {
   if (!lower || lower.length > 64) return false;
   const aliasRe = nameAliases(config).map(escapeRegExp).join("|");
 
-  // Bare sleep verbs (short, whole utterance)
+  // Bare sleep verbs only (whole utterance) — never mid-sentence “cállate…”
   if (
-    /^(desactiva(?:te|rme|rte|r)?|desactivate|desativate|deactivate|apagate|apaga(?:te)?|calla(?:te)?|duerme(?:te)?|descansa|standby|a\s+dormir|vete\s+a\s+dormir|modo\s+sue[nñ]o)$/.test(
+    /^(desactiva(?:te|rme|rte|r)?|desactivate|desativate|deactivate|apagate|duermete|standby|a\s+dormir|vete\s+a\s+dormir|modo\s+sue[nñ]o)$/.test(
       lower,
     )
   ) {

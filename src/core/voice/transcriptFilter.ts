@@ -67,24 +67,27 @@ export function cleanTranscript(raw: string): string | null {
  */
 export function looksLikeIntentionalSpeech(text: string): boolean {
   const t = text.trim();
-  if (t.length < 4) return false;
+  if (t.length < 3) return false;
   const lower = t
     .toLowerCase()
     .normalize("NFD")
     .replace(/\p{M}/gu, "");
   const words = lower.split(/\s+/).filter(Boolean);
-  if (words.length < 2 && !/^(activa|despierta|desactiva|duerme)$/.test(lower)) {
+  if (
+    words.length < 2 &&
+    !/^(hola|hey|activa|despierta|desactiva|duerme|noe|mori)$/.test(lower)
+  ) {
     return false;
   }
-  // Clear command / question shape
+  // Clear command / question / greeting shape
   if (
-    /\b(abre|abrir|cierra|cerrar|escribe|anota|apunta|actualiza|ordena|enfoca|temporizador|busca|mueve|pegar|copia|lee|dime|pon|quita|activa|desactiva|recordatorio|tarea|brew)\b/.test(
+    /\b(abre|abrir|cierra|cerrar|escribe|anota|apunta|actualiza|ordena|enfoca|temporizador|busca|mueve|pegar|copia|lee|dime|pon|quita|activa|desactiva|recordatorio|tarea|brew|hola|buenas)\b/.test(
       lower,
     )
   ) {
     return true;
   }
   if (/\?/.test(t)) return true;
-  if (words.length >= 4) return true;
+  if (words.length >= 3) return true;
   return false;
 }
