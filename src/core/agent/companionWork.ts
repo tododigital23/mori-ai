@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import {
   assistantName,
+  isSleepWakeCommand,
   parseVoiceCommand,
   stripAssistantName,
 } from "../commands/voiceCommands";
@@ -11,24 +12,28 @@ import { agentLog } from "../debugLog";
 import type { MoriConfig } from "../types";
 import { voiceEngine } from "../voice/engine";
 
+/** true = did work (log to chat); "silent" = swallowed (sleep ignore); false = forward to main */
+export type CompanionResult = boolean | "silent";
+
 /**
  * Fast work path for the floating island (Xiaozhi-style):
  * overlay owns the mic → execute open/type/move here so small mode
  * never depends on the hidden main window event bridge.
- * Returns true if a concrete desktop action was taken.
  */
 export async function runCompanionWork(
   raw: string,
   config: MoriConfig,
-  onStatus?: (s: string) => void, // optional — island is avatar-only now
-): Promise<boolean> {
+  onStatus?: (s: string) => void,
+  opts?: { active?: boolean },
+): Promise<CompanionResult> {
+  const assistantOn = opts?.active !== false;
   const named = stripAssistantName(raw, config);
   // Prefer text without wake-name so “Noe/No, escribe…” doesn’t become body “no”
   let cmd = parseVoiceCommand(named || raw, config);
   if (cmd.type === "none") {
     cmd = parseVoiceCommand(raw, config);
   }
-  agentLog("companion.heard", { raw, named, cmd });
+  agentLog("companion.heard", { raw, named, cmd, assistantOn });
 
   const say = async (line: string) => {
     onStatus?.(line.slice(0, 42));
@@ -45,6 +50,26 @@ export async function runCompanionWork(
   };
 
   const ask = (named || raw).trim();
+
+  // ── Sleep mode: mic stays on for wake word ONLY ──
+  if (!assistantOn) {
+    if (isSleepWakeCommand(raw, config) || isSleepWakeCommand(named || "", config)) {
+      try {
+        voiceEngine.pauseListening();
+        await flashIslandOk("Activa");
+        await emit("mori://assistant-active", true);
+        await say("Aquí estoy. Te escucho.");
+        return true;
+      } catch {
+        voiceEngine.resumeListening();
+        return "silent";
+      }
+    }
+    // Ignore ambient speech — do not run commands, do not talk, do not forward
+    agentLog("companion.sleep.ignore", raw.slice(0, 80));
+    voiceEngine.resumeListening();
+    return "silent";
+  }
 
   // Wake / sleep on the island itself (don't depend on parked main)
   if (cmd.type === "activate") {
@@ -64,7 +89,7 @@ export async function runCompanionWork(
       voiceEngine.pauseListening();
       await flashIslandOk("Dormida");
       await emit("mori://assistant-active", false);
-      await say("Me voy a dormir. Llámame cuando me necesites.");
+      await say("Me voy a dormir. Di mi nombre y activa cuando me necesites.");
       return true;
     } catch {
       voiceEngine.resumeListening();
@@ -137,7 +162,6 @@ export async function runCompanionWork(
         return true;
       }
     }
-    // Don't lecture on every ambient phrase — only when it looks like a real question
     if (
       config.apiKey &&
       config.allowCloudChat !== true &&

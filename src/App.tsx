@@ -19,6 +19,7 @@ import {
   assistantName,
   describeMoveDirection,
   detectMoveDirection,
+  isSleepWakeCommand,
   parseVoiceCommand,
   mentionsAssistantName,
   stripAssistantName,
@@ -430,6 +431,7 @@ export default function App() {
     const next = force ?? !activeRef.current;
     setAssistantActive(next);
     activeRef.current = next;
+    void emit("mori://assistant-active", next);
     const n = assistantName(configRef.current);
     const cfg = configRef.current;
     if (next) {
@@ -443,7 +445,10 @@ export default function App() {
       setListening(false);
       setAvatarState("idle");
       voiceEngine.forceWakeWordListen(cfg);
-      void voiceEngine.speak(cfg, `Vale, me voy a dormir. Llámame cuando me necesites.`);
+      void voiceEngine.speak(
+        cfg,
+        `Vale, me voy a dormir. Di “${n} activa” cuando me necesites.`,
+      );
     }
   }
 
@@ -570,20 +575,21 @@ export default function App() {
     // Island always shows what we heard (panel may be hidden).
     void emit("mori://island-status", trimmed.slice(0, 42));
 
-    // Wake-name ONLY when desactivada. Activa = chatbot real (sin repetir “noe”).
+    // Sleep: only strict wake — never tip/speak on ambient noise (that felt “always on”)
     const pending = !!pendingConfirmRef.current;
     const named = mentionsAssistantName(trimmed, cfg);
-    if (!activeRef.current && !pending && !named) {
-      const now = Date.now();
-      if (now - nameMissAtRef.current > 10_000) {
-        nameMissAtRef.current = now;
-        const n = assistantName(cfg);
-        const tip = `Di “${n} activa” para despertarme`;
-        void emit("mori://island-status", tip.slice(0, 42));
-        notify(n, `Te oí. ${tip}.`, "info");
-        if (cfg.speakReplies) {
-          void voiceEngine.speak(cfg, tip);
-        }
+    if (!activeRef.current && !pending) {
+      if (isSleepWakeCommand(trimmed, cfg)) {
+        setAssistantActive(true);
+        activeRef.current = true;
+        setListening(true);
+        setAvatarState("listening");
+        void emit("mori://avatar-state", "listening");
+        void emit("mori://assistant-active", true);
+        voiceEngine.forceWakeWordListen(cfg);
+        notify(assistantName(cfg), "Activa. Escuchando.", "success");
+        void pushAssistantReply(`Aquí estoy. Te escucho.`, trimmed);
+        return;
       }
       voiceEngine.resumeListening();
       return;
@@ -760,6 +766,7 @@ export default function App() {
       setListening(true);
       setAvatarState("listening");
       void emit("mori://avatar-state", "listening");
+      void emit("mori://assistant-active", true);
       voiceEngine.forceWakeWordListen(cfg); // mic ON immediately
       notify(assistantName(cfg), "Activa. Escuchando.", "success");
       void pushAssistantReply(`Aquí estoy. Te escucho.`, trimmed);
@@ -780,8 +787,13 @@ export default function App() {
       setListening(false);
       setAvatarState("idle");
       void emit("mori://avatar-state", "idle");
-      voiceEngine.forceWakeWordListen(cfg); // keep wake-word mic alive NOW
-      notify(assistantName(cfg), "Durmiendo. Di activa para despertarme.", "info");
+      void emit("mori://assistant-active", false);
+      voiceEngine.forceWakeWordListen(cfg); // wake-word mic only
+      notify(
+        assistantName(cfg),
+        `Durmiendo. Di “${assistantName(cfg)} activa” para despertarme.`,
+        "info",
+      );
       void pushAssistantReply(
         `Me voy a dormir. Di “${assistantName(cfg)} activa” cuando me necesites.`,
         trimmed,
@@ -811,19 +823,8 @@ export default function App() {
       }
     }
 
-    // While deactivated: ignore chat — but allow location/permissions + work acts
-    if (
-      !activeRef.current &&
-      cmd.type !== "location" &&
-      cmd.type !== "desktop" &&
-      cmd.type !== "quit" &&
-      cmd.type !== "open" &&
-      cmd.type !== "web_search" &&
-      cmd.type !== "type_in_app" &&
-      cmd.type !== "screen_copy" &&
-      cmd.type !== "create_reminder" &&
-      cmd.type !== "shell"
-    ) {
+    // While deactivated: ignore everything except wake (handled above)
+    if (!activeRef.current) {
       voiceEngine.resumeListening();
       return;
     }

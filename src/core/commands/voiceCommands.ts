@@ -278,9 +278,51 @@ export function detectOpenCommand(text: string): VoiceCommand | null {
 }
 
 const DEACTIVATE_WORDS =
-  /\b(desactiva(?:te|r|rme|rte)?|desactivate|desativate|deactivate|apagate|apaga(?:te|r)?|calla(?:te)?|duerme(?:te)?|adios|hasta luego|standby)\b/;
+  /\b(desactiva(?:te|r|rme|rte)?|desactivate|desativate|deactivate|apagate|apaga(?:te)?|calla(?:te)?|duerme(?:te)?|standby)\b/;
 const ACTIVATE_WORDS =
-  /\b(activa(?:te|r|rme|rte|nos)?|activate|reactiv[ae](?:r|te)?|despierta(?:te)?|wake\s*up|enciende(?:te)?|vuelve)\b/;
+  /\b(activa(?:te|r|rme|rte|nos)?|activate|reactiv[ae](?:r|te)?|despierta(?:te)?|wake\s*up)\b/;
+
+/**
+ * Strict wake while sleeping — ignores ambient chat / STT noise.
+ * Does NOT wake on bare name alone (that was auto-activating).
+ */
+export function isSleepWakeCommand(text: string, config: MoriConfig): boolean {
+  const lower = normalize(text);
+  if (!lower || lower.length > 48) return false;
+  const aliasRe = nameAliases(config).map(escapeRegExp).join("|");
+  if (!aliasRe) return false;
+
+  // "{name} activa/despierta" · "activa {name}"
+  if (
+    new RegExp(
+      `^(?:${aliasRe})\\s+(?:activa(?:te|r|rme|rte|nos)?|despierta(?:te)?|activate|wake\\s*up)$`,
+      "i",
+    ).test(lower)
+  ) {
+    return true;
+  }
+  if (
+    new RegExp(
+      `^(?:activa(?:te|r|rme|rte|nos)?|despierta(?:te)?|activate)\\s+(?:${aliasRe})$`,
+      "i",
+    ).test(lower)
+  ) {
+    return true;
+  }
+  // "hola/oye {name}"
+  if (new RegExp(`^(?:hola|hey|oye|eh)\\s+(?:${aliasRe})$`, "i").test(lower)) {
+    return true;
+  }
+  // Bare wake verb only (short)
+  if (
+    /^(activa(?:te|rme|rte|nos)?|despierta(?:te)?|activate|wake\s*up)$/.test(
+      lower,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /** Detect activate / deactivate / rename / move from spoken text. */
 export function parseVoiceCommand(text: string, config: MoriConfig): VoiceCommand {
@@ -375,14 +417,17 @@ export function parseVoiceCommand(text: string, config: MoriConfig): VoiceComman
     return { type: "activate" };
   }
 
-  if (
-    new RegExp(`^(?:hola|hey|oye|eh)\\s+(?:${aliasRe})\\s*$`, "i").test(lower) ||
-    new RegExp(`^(?:${aliasRe})\\s*$`, "i").test(lower)
-  ) {
+  // Greeting + name wakes — bare name alone does NOT (avoids STT auto-wake)
+  if (new RegExp(`^(?:hola|hey|oye|eh)\\s+(?:${aliasRe})\\s*$`, "i").test(lower)) {
     return { type: "activate" };
   }
 
-  if (new RegExp(`^(?:adios|hasta luego)\\s+(?:${aliasRe})\\s*$`, "i").test(lower)) {
+  if (
+    new RegExp(
+      `^(?:adios|hasta luego|duerme(?:te)?|apagate)\\s+(?:${aliasRe})\\s*$`,
+      "i",
+    ).test(lower)
+  ) {
     return { type: "deactivate" };
   }
 

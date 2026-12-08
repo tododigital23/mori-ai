@@ -52,6 +52,8 @@ export default function OverlayApp() {
   const pendingTranscriptRef = useRef<string | null>(null);
   /** When true, do not steal mic back from the extended window. */
   const expandedRef = useRef(false);
+  /** Sleep mode: only wake-word; ignore ambient speech. */
+  const assistantActiveRef = useRef(true);
 
   const active =
     state === "listening" ||
@@ -79,12 +81,26 @@ export default function OverlayApp() {
         agentLog("overlay.transcript", t);
         const cfg = cfgRef.current;
         if (cfg) {
-          const handled = await runCompanionWork(t, cfg, (line) => {
-            setStatus(line.slice(0, 36));
-            if (statusClearRef.current) clearTimeout(statusClearRef.current);
-            statusClearRef.current = setTimeout(() => setStatus(""), 4500);
+          const handled = await runCompanionWork(
+            t,
+            cfg,
+            (line) => {
+              setStatus(line.slice(0, 36));
+              if (statusClearRef.current) clearTimeout(statusClearRef.current);
+              statusClearRef.current = setTimeout(() => setStatus(""), 4500);
+            },
+            { active: assistantActiveRef.current },
+          );
+          agentLog("overlay.handled", {
+            t,
+            handled,
+            active: assistantActiveRef.current,
           });
-          agentLog("overlay.handled", { t, handled });
+          if (handled === "silent") {
+            // Sleeping: swallowed noise — stay idle, keep mic for wake only
+            if (!assistantActiveRef.current) setState("idle");
+            return;
+          }
           if (handled) {
             void emit("mori://companion-work", t);
             return;
@@ -92,8 +108,13 @@ export default function OverlayApp() {
         } else {
           agentLog("overlay.no-config", t);
         }
+        // While sleeping, never forward ambient speech to main (that auto-woke her)
+        if (!assistantActiveRef.current) {
+          voiceEngine.resumeListening();
+          setState("idle");
+          return;
+        }
         void emit("mori://user-transcript", t);
-        // Main may handle; unmute so we don't stay deaf if main drops it
         if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
       } catch (err) {
         agentLog("overlay.turn.err", (err as Error).message);
@@ -105,7 +126,7 @@ export default function OverlayApp() {
         if (next) {
           void runIslandTurn(next);
         } else if (!voiceEngine.isSpeaking() && voiceEngine.isAlwaysOn()) {
-          setState("listening");
+          setState(assistantActiveRef.current ? "listening" : "idle");
         }
       }
     };
@@ -116,11 +137,17 @@ export default function OverlayApp() {
         void emit("mori://mouth", v);
       },
       onListeningChange: (v) => {
-        setState((s) => (s === "speaking" ? s : v ? "listening" : "idle"));
+        setState((s) => {
+          if (s === "speaking") return s;
+          if (!assistantActiveRef.current) return "idle";
+          return v ? "listening" : "idle";
+        });
         void emit("mori://listening", v);
       },
       onSpeakingChange: (v) => {
-        setState(v ? "speaking" : "listening");
+        setState(
+          v ? "speaking" : assistantActiveRef.current ? "listening" : "idle",
+        );
         void emit("mori://speaking", v);
       },
       onTranscript: (text) => {
@@ -162,6 +189,17 @@ export default function OverlayApp() {
       }),
       listen("mori://island-companion", () => {
         expandedRef.current = false;
+      }),
+      listen<boolean>("mori://assistant-active", (e) => {
+        assistantActiveRef.current = !!e.payload;
+        setState(e.payload ? "listening" : "idle");
+        if (e.payload) {
+          setStatus("Activa");
+        } else {
+          setStatus("Dormida");
+        }
+        if (statusClearRef.current) clearTimeout(statusClearRef.current);
+        statusClearRef.current = setTimeout(() => setStatus(""), 2200);
       }),
       listen<MoriConfig>("mori://mic-start", async (e) => {
         expandedRef.current = false;
