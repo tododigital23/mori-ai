@@ -332,10 +332,59 @@ export function setAiProvider(provider: AiProvider) {
   activeProvider = provider;
 }
 
+/**
+ * Local LLM first (Ollama); if it is down and an API key exists, use OpenAI.
+ * Log root cause: companion.brain.err "No conecto con el LLM local" killed avatar.
+ */
+class HybridAiProvider implements AiProvider {
+  readonly id = "hybrid";
+  private cloud = new OpenAiProvider();
+
+  async chat(config: MoriConfig, req: ChatRequest): Promise<ChatResult> {
+    try {
+      return await localAiProvider.chat(config, req);
+    } catch (err) {
+      if (!(config.apiKey || "").trim()) throw err;
+      return this.cloud.chat(config, req);
+    }
+  }
+
+  async transcribe(config: MoriConfig, req: TranscribeRequest): Promise<string> {
+    return localAiProvider.transcribe(config, req);
+  }
+
+  async vision(config: MoriConfig, req: VisionRequest): Promise<string> {
+    try {
+      return await localAiProvider.vision(config, req);
+    } catch {
+      return this.cloud.vision(config, req);
+    }
+  }
+
+  async embed(config: MoriConfig, input: string): Promise<number[]> {
+    try {
+      const v = await localAiProvider.embed(config, input);
+      if (v.length) return v;
+    } catch {
+      // fall through
+    }
+    return this.cloud.embed(config, input);
+  }
+
+  createRealtimeClientSecret(config: MoriConfig, model?: string) {
+    return this.cloud.createRealtimeClientSecret(config, model);
+  }
+}
+
+const hybridAiProvider = new HybridAiProvider();
+
 /** Sync provider from MORI settings (local Xiaozhi-style vs OpenAI cloud). */
 export function syncAiProvider(config: MoriConfig) {
   if (config.voiceBackend === "local") {
-    setAiProvider(localAiProvider);
+    // With API key → hybrid (Ollama if up, else OpenAI). Without key → local only.
+    setAiProvider(
+      (config.apiKey || "").trim() ? hybridAiProvider : localAiProvider,
+    );
   } else {
     setAiProvider(new OpenAiProvider());
   }

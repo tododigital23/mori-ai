@@ -713,9 +713,9 @@ export function SettingsPanel({
           Voz local (estilo Xiaozhi · dentro de MORI)
         </div>
         <p className="text-xs leading-relaxed" style={{ color: "var(--mori-muted)" }}>
-          Dictado del Mac + Ollama (cerebro) + TTS local. El control del escritorio
-          sigue en MORI. Opcional: sidecar Docker Xiaozhi para FunASR/TTS avanzado.
-          Dictado sistema: {nativeSpeechAvailable() ? "disponible" : "no disponible"}.
+          Modo local: Ollama si está en marcha; si no, usa tu API key automáticamente
+          (si no, la isla falla con “No conecto con el LLM local”). STT: Whisper con
+          API key o FunASR. Escritorio sigue en MORI.
         </p>
         <Field label="Motor de voz">
           <select
