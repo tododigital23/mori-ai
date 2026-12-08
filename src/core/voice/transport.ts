@@ -33,6 +33,8 @@ export async function startLocalVoice(config: MoriConfig): Promise<"realtime" | 
   await realtimeVoice.stop().catch(() => undefined);
   voiceEngine.clearRemoteHost();
   voiceEngine.stopAlwaysOn();
+  // startAlwaysOn is a silent no-op when disarmed — extended mode looked “deaf”
+  voiceEngine.arm();
 
   if (config.voiceMode === "realtime" && config.apiKey) {
     try {

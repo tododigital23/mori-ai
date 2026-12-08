@@ -193,9 +193,26 @@ export default function OverlayApp() {
       }),
       listen("mori://island-expanded", () => {
         expandedRef.current = true;
+        // Main owns the mic in extended window — stop island capture
+        voiceEngine.stopAlwaysOn();
+        setState("idle");
       }),
       listen("mori://island-companion", () => {
         expandedRef.current = false;
+        // Reclaim mic immediately (don’t wait for a later mic-start race)
+        void (async () => {
+          if (!assistantActiveRef.current) return;
+          const cfg = cfgRef.current;
+          if (!cfg || cfg.autoListen === false) return;
+          try {
+            voiceEngine.arm();
+            await voiceEngine.startAlwaysOn(cfg);
+            setState("listening");
+            agentLog("overlay.mic.reclaim", "companion");
+          } catch (err) {
+            agentLog("overlay.mic.reclaim.err", (err as Error).message);
+          }
+        })();
       }),
       listen<boolean>("mori://assistant-active", async (e) => {
         const on = !!e.payload;

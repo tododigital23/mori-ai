@@ -34,6 +34,7 @@ import {
   loadRecentMessages,
   saveMessage,
 } from "./core/memory/db";
+import { agentLog } from "./core/debugLog";
 import { notify } from "./core/notifications";
 import { pluginHost, registerDefaultPlugins } from "./core/plugins/host";
 import type { AvatarState, ChatMessage, MoriConfig } from "./core/types";
@@ -299,9 +300,13 @@ export default function App() {
             await emit("mori://realtime-stop");
             // Make sure main is really up (island click path)
             await invoke("show_main_window").catch(() => undefined);
+            setAssistantActive(true);
+            activeRef.current = true;
+            voiceEngine.arm();
             const mode = await startLocalVoice(configRef.current);
             setAvatarState("listening");
             if (mode === "pipeline") voiceEngine.resumeListening();
+            agentLog("main.mic.expanded", mode);
             realtimeVoice.setHandlers({
               onTranscript: (text, role) => {
                 if (role === "user") void handleUserTextRef.current(text);
@@ -311,12 +316,44 @@ export default function App() {
               onError: (err) => notify("Voz Realtime", err.message, "error"),
             });
           } catch (err) {
+            agentLog("main.mic.expanded.err", (err as Error).message);
             notify("Micrófono", (err as Error).message, "error");
           }
         })();
       }),
       listen("mori://mic-handed-to-main", () => {
         // Overlay released device; local switch happens on expanded
+      }),
+      // Red-close of main → park host + hand mic back to island avatar
+      listen("mori://main-closed-to-companion", () => {
+        void (async () => {
+          try {
+            const next = {
+              ...configRef.current,
+              overlayMode: "floating" as const,
+            };
+            configRef.current = next;
+            setConfig(next);
+            await saveConfig(next);
+            setAssistantActive(true);
+            activeRef.current = true;
+            await emit("mori://island-companion");
+            await emit("mori://assistant-active", true);
+            await invoke("hide_main_window");
+            await invoke("set_overlay_mode", { mode: "floating" }).catch(
+              () => undefined,
+            );
+            if (next.autoListen !== false) {
+              await new Promise((r) => window.setTimeout(r, 250));
+              await startCompanionVoice(next);
+            }
+            agentLog("main.close.companion", "ok");
+            notify(assistantName(next), "Modo avatar. Te escucho.", "success");
+          } catch (err) {
+            agentLog("main.close.companion.err", (err as Error).message);
+            notify("Micrófono", (err as Error).message, "error");
+          }
+        })();
       }),
     ];
 
@@ -608,10 +645,19 @@ export default function App() {
       return;
     }
 
+    if (fromVoice) {
+      agentLog("main.heard", {
+        raw: text.slice(0, 120),
+        trimmed: trimmed.slice(0, 120),
+        active: activeRef.current,
+      });
+    }
+
     // Sleep with mic off — voice wake is impossible; ignore any stray transcripts
     const pending = !!pendingConfirmRef.current;
     const named = mentionsAssistantName(trimmed, cfg);
     if (!activeRef.current && !pending) {
+      agentLog("main.sleep.ignore", trimmed.slice(0, 80));
       voiceEngine.sleepFully();
       return;
     }

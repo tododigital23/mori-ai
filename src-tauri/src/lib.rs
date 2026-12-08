@@ -1,5 +1,7 @@
 mod commands;
 
+use tauri::{Emitter, Manager};
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -76,6 +78,20 @@ pub fn run() {
             let _ = commands::overlay::park_main_window(app.handle());
             let _ = commands::overlay::set_overlay_mode(app.handle().clone(), "island".into());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the extended window must return to avatar/island — not quit —
+            // otherwise the island stays expandedRef=true with no mic.
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                let _ = commands::overlay::park_main_window(&app);
+                let _ = commands::overlay::set_overlay_mode(app.clone(), "floating".into());
+                let _ = app.emit("mori://main-closed-to-companion", ());
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running MORI AI");
