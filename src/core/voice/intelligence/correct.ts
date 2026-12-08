@@ -44,20 +44,15 @@ export async function polishTranscriptWithLlm(
   const hint = lexiconPromptHint(lexicon);
 
   try {
-    const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: config.model || "gpt-4o-mini",
-        temperature: 0,
-        max_tokens: 120,
-        messages: [
-          {
-            role: "system",
-            content: `Corriges transcripciones de voz del usuario.
+    const { getAiProvider } = await import("../../ai/provider");
+    const result = await getAiProvider().chat(config, {
+      task: "brain_fast",
+      maxTokens: 120,
+      signal,
+      messages: [
+        {
+          role: "system",
+          content: `Corriges transcripciones de voz del usuario.
 Reglas:
 - Devuelve SOLO el texto corregido, sin comillas ni explicación.
 - Corrige nombres propios y términos técnicos usando el diccionario.
@@ -65,15 +60,11 @@ Reglas:
 - No inventes contenido nuevo.
 ${hint}
 Contexto reciente: ${recentContext || "(ninguno)"}`,
-          },
-          { role: "user", content: text },
-        ],
-      }),
-      signal,
+        },
+        { role: "user", content: text },
+      ],
     });
-    if (!res.ok) return text;
-    const json = await res.json();
-    const out = (json.choices?.[0]?.message?.content || "").trim();
+    const out = result.text.trim();
     if (!out || out.length > text.length * 2.2) return text;
     // Re-apply lexicon after LLM
     return applyLexicon(out, lexicon).text;

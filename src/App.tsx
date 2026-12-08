@@ -3,7 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 import { MoriAvatar } from "./avatar/MoriAvatar";
-import { streamChat } from "./core/ai/client";
+import {
+  runBrainTurn,
+  runConfirmedTool,
+  type PendingToolConfirm,
+} from "./core/ai/brain";
+import { syncAiProvider } from "./core/ai/provider";
+import { realtimeVoice } from "./core/ai/realtime";
+import {
+  startCompanionVoice,
+  startLocalVoice,
+} from "./core/voice/transport";
 import { loadConfig, saveConfig, updateConfig } from "./core/config/store";
 import { runSmartDictation } from "./core/dictation/smartDictation";
 import {
@@ -11,22 +21,39 @@ import {
   describeMoveDirection,
   detectMoveDirection,
   parseVoiceCommand,
+  mentionsAssistantName,
   stripAssistantName,
 } from "./core/commands/voiceCommands";
+import { detectDayCommand, runDayCommand } from "./core/day";
 import { correctWithDictionary } from "./core/voice/intelligence/correct";
 import { detectConversationIntent } from "./core/voice/intelligence/intent";
-import { answerFastFact, gatherLiveContext } from "./core/info/liveContext";
+import { looksLikeIntentionalSpeech } from "./core/voice/transcriptFilter";
 import { getLiveLocation, warmLocation } from "./core/info/location";
 import {
-  buildMemoryContext,
   extractAndStoreMemories,
-  forgetMemory,
   loadRecentMessages,
   saveMessage,
 } from "./core/memory/db";
+import { agentLog } from "./core/debugLog";
 import { notify } from "./core/notifications";
 import { pluginHost, registerDefaultPlugins } from "./core/plugins/host";
 import type { AvatarState, ChatMessage, MoriConfig } from "./core/types";
+import type { AvatarLookPayload } from "./avatar/MoriAvatar";
+
+function avatarLookFromConfig(cfg: MoriConfig): AvatarLookPayload {
+  let style = cfg.avatarStyle || "girl";
+  if ((style as string) === "soft") style = "girl";
+  return {
+    style,
+    emoji:
+      style === "boy"
+        ? "👦"
+        : style === "girl"
+          ? "👩"
+          : cfg.avatarEmoji || "👩",
+    imagePath: cfg.avatarImagePath || "",
+  };
+}
 import { DEFAULT_CONFIG, DEFAULT_VOICE_SOURCE } from "./core/types";
 import { voiceEngine } from "./core/voice/engine";
 import { learnTermsFromUtterance } from "./core/voice/intelligence/learning";
@@ -42,9 +69,10 @@ type Tab = "chat" | "settings" | "plugins";
 
 type PendingConfirm = {
   text: string;
-  kind: "open" | "proceed" | "desktop";
+  kind: "open" | "proceed" | "desktop" | "tool";
   open?: { target: string; label: string };
   desktop?: { action: string; label: string };
+  tool?: PendingToolConfirm;
 };
 
 function uid() {
@@ -68,7 +96,16 @@ export default function App() {
   const activeRef = useRef(true);
   const pendingConfirmRef = useRef<PendingConfirm | null>(null);
   const holdRef = useRef(false);
+  const busyRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const handleUserTextRef = useRef<
+    (text: string, opts?: { source?: "voice" | "typed" }) => Promise<void>
+  >(async () => {});
+  const nameMissAtRef = useRef(0);
+
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
 
   useEffect(() => {
     configRef.current = config;
@@ -97,33 +134,42 @@ export default function App() {
       let cfg = await loadConfig();
       if (cancelled) return;
 
-      // Ensure local voice file is imported (Noelia mp3) — no voice API needed
+      // Only fill missing voice path — never overwrite user prefs on every launch
       try {
-        let voicePath = await invoke<string>("get_local_voice_path");
+        let voicePath = cfg.localVoicePath || (await invoke<string>("get_local_voice_path"));
         if (!voicePath) {
           voicePath = await invoke<string>("import_voice_file", {
             sourcePath: DEFAULT_VOICE_SOURCE,
           });
         }
-        cfg = {
-          ...cfg,
-          localVoicePath: voicePath || cfg.localVoicePath,
-          // Natural default: OpenAI if key exists (can switch to Local in Ajustes)
-          ttsProvider: cfg.ttsProvider || (cfg.apiKey ? "openai" : "local"),
-          localTtsVoice: cfg.localTtsVoice || "es-ES-XimenaNeural",
-          overlayMode: "floating",
-          autoListen: true,
-          speakReplies: true,
-          assistantName: cfg.assistantName || "Mori",
-          useLiveLocation: cfg.useLiveLocation !== false,
-        };
-        await saveConfig(cfg);
+        let dirty = false;
+        if (voicePath && voicePath !== cfg.localVoicePath) {
+          cfg = { ...cfg, localVoicePath: voicePath };
+          dirty = true;
+        }
+        if (!cfg.assistantName) {
+          cfg = { ...cfg, assistantName: "Mori" };
+          dirty = true;
+        }
+        if (!cfg.localTtsVoice) {
+          cfg = { ...cfg, localTtsVoice: "es-ES-XimenaNeural" };
+          dirty = true;
+        }
+        if (!cfg.ttsProvider) {
+          cfg = {
+            ...cfg,
+            ttsProvider: cfg.apiKey ? "openai" : "local",
+          };
+          dirty = true;
+        }
+        if (dirty) await saveConfig(cfg);
       } catch (err) {
         console.warn("voice import", err);
       }
 
       setConfig(cfg);
       configRef.current = cfg;
+      syncAiProvider(cfg);
       if (cfg.useLiveLocation !== false) warmLocation();
       try {
         const history = await loadRecentMessages(50);
@@ -141,33 +187,33 @@ export default function App() {
       setAssistantActive(true);
       activeRef.current = true;
       void emit("mori://name", assistantName(cfg));
+      void emit("mori://avatar-look", avatarLookFromConfig(cfg));
 
       if (cfg.onboardingComplete) {
-        // Mic FIRST (main webview must be alive), then park window + show tiny overlay
+        // Park main, then hand voice to overlay (Realtime or classic pipeline)
         setAvatarState("listening");
-        if (cfg.autoListen) {
-          try {
-            await voiceEngine.startAlwaysOn(cfg);
-          } catch (err) {
-            notify("Micrófono", (err as Error).message, "error");
-          }
-        }
         try {
-          await invoke("set_overlay_mode", { mode: "floating" });
-          await invoke("hide_main_window"); // parks off-screen — keeps mic alive
-          voiceEngine.resumeListening();
+          await emit("mori://island-companion");
+          await emit("mori://assistant-active", true);
+          await invoke("set_overlay_mode", { mode: cfg.overlayMode || "floating" });
+          await invoke("hide_main_window");
+          if (cfg.autoListen !== false) {
+            // Brief delay so overlay listeners are up after park
+            await new Promise((r) => window.setTimeout(r, 400));
+            const mode = await startCompanionVoice(configRef.current);
+            if (mode === "pipeline" && cfg.voiceMode === "realtime") {
+              notify(
+                assistantName(cfg),
+                "Realtime no disponible — uso voz clásica (sí te escucha).",
+                "info",
+              );
+            }
+          }
         } catch (err) {
           console.warn("overlay boot", err);
-        }
-        const n = assistantName(cfg);
-        const hello = cfg.userName
-          ? `Hola ${cfg.userName}. Soy ${n}. Pregúntame lo que quieras.`
-          : `Hola. Soy ${n}. Pregúntame lo que quieras.`;
-        if (cfg.speakReplies && cfg.apiKey) {
-          void voiceEngine.speak(cfg, hello);
+          notify("Micrófono", (err as Error).message, "error");
         }
       } else {
-        // Need onboarding — show main window
         void invoke("show_main_window");
       }
     })();
@@ -177,18 +223,160 @@ export default function App() {
     };
   }, [applyOverlay]);
 
-  // Keep mic alive if it dies (parked window / HMR / macOS suspend)
+  // Mic keepalive + handoff overlay ↔ main
   useEffect(() => {
-    if (!ready || !config.onboardingComplete || !config.autoListen) return;
-    const id = window.setInterval(() => {
+    if (!ready || !config.onboardingComplete) return;
+
+    const revive = () => {
+      if (busyRef.current) return;
+      // Fully asleep — never reclaim the mic
+      if (!activeRef.current || !voiceEngine.isArmed()) return;
+      if (voiceEngine.isRemoteHost()) {
+        if (!busyRef.current && activeRef.current) {
+          void emit("mori://mic-keepalive");
+        }
+        // Occasional host warm — not every tick
+        void invoke("wake_for_work").catch(() => undefined);
+        return;
+      }
+      if (!configRef.current.autoListen) return;
       if (!voiceEngine.isAlwaysOn()) {
         void voiceEngine.startAlwaysOn(configRef.current).catch(() => undefined);
-      } else if (!voiceEngine.isSpeaking()) {
+      } else if (!voiceEngine.isSpeaking() && !voiceEngine.isHandling()) {
         voiceEngine.resumeListening();
       }
-    }, 5000);
-    return () => clearInterval(id);
+    };
+
+    const id = window.setInterval(revive, 10000);
+
+    const unsubs = [
+      listen<string>("mori://user-transcript", (e) => {
+        if (e.payload?.trim()) void handleUserTextRef.current(e.payload);
+      }),
+      listen<string>("mori://companion-work", (e) => {
+        // Overlay already ran open/type/move — mirror into chat history only
+        const t = e.payload?.trim();
+        if (!t) return;
+        void emit("mori://island-status", "listo");
+        const userMsg: ChatMessage = {
+          id: uid(),
+          role: "user",
+          content: t,
+          createdAt: new Date().toISOString(),
+        };
+        setMessages((m) => [...m, userMsg]);
+        void saveMessage(userMsg).catch(() => undefined);
+      }),
+      listen<boolean>("mori://listening", (v) => {
+        setListening(!!v.payload);
+        if (activeRef.current) setAvatarState(v.payload ? "listening" : "idle");
+      }),
+      listen<boolean>("mori://speaking", (v) => {
+        if (v.payload) setAvatarState("speaking");
+        else if (activeRef.current) setAvatarState("listening");
+      }),
+      listen<string>("mori://voice-error", (e) => {
+        if (e.payload) notify("Voz", e.payload, "error");
+      }),
+      listen("mori://overlay-ready", () => {
+        // Island booted — always hand mic when companion + autoListen (fixes race
+        // where mic-start fired before overlay listeners existed).
+        if (!activeRef.current || configRef.current.autoListen === false) return;
+        void emit("mori://assistant-active", true);
+        void startCompanionVoice(configRef.current).catch((err) =>
+          notify("Micrófono", (err as Error).message, "error"),
+        );
+      }),
+      listen<boolean>("mori://assistant-active", (e) => {
+        const on = !!e.payload;
+        setAssistantActive(on);
+        activeRef.current = on;
+        setAvatarState(on ? "listening" : "idle");
+      }),
+      listen("mori://expanded", () => {
+        busyRef.current = false;
+        void (async () => {
+          try {
+            await emit("mori://realtime-stop");
+            // Make sure main is really up (island click path)
+            await invoke("show_main_window").catch(() => undefined);
+            setAssistantActive(true);
+            activeRef.current = true;
+            voiceEngine.arm();
+            const mode = await startLocalVoice(configRef.current);
+            setAvatarState("listening");
+            if (mode === "pipeline") voiceEngine.resumeListening();
+            agentLog("main.mic.expanded", mode);
+            realtimeVoice.setHandlers({
+              onTranscript: (text, role) => {
+                if (role === "user") void handleUserTextRef.current(text);
+              },
+              onSpeakingChange: (v) =>
+                setAvatarState(v ? "speaking" : "listening"),
+              onError: (err) => notify("Voz Realtime", err.message, "error"),
+            });
+          } catch (err) {
+            agentLog("main.mic.expanded.err", (err as Error).message);
+            notify("Micrófono", (err as Error).message, "error");
+          }
+        })();
+      }),
+      listen("mori://mic-handed-to-main", () => {
+        // Overlay released device; local switch happens on expanded
+      }),
+      // Red-close of main → park host + hand mic back to island avatar
+      listen("mori://main-closed-to-companion", () => {
+        void (async () => {
+          try {
+            const next = {
+              ...configRef.current,
+              overlayMode: "floating" as const,
+            };
+            configRef.current = next;
+            setConfig(next);
+            await saveConfig(next);
+            setAssistantActive(true);
+            activeRef.current = true;
+            await emit("mori://island-companion");
+            await emit("mori://assistant-active", true);
+            await invoke("hide_main_window");
+            await invoke("set_overlay_mode", { mode: "floating" }).catch(
+              () => undefined,
+            );
+            if (next.autoListen !== false) {
+              await new Promise((r) => window.setTimeout(r, 250));
+              await startCompanionVoice(next);
+            }
+            agentLog("main.close.companion", "ok");
+            notify(assistantName(next), "Modo avatar. Te escucho.", "success");
+          } catch (err) {
+            agentLog("main.close.companion.err", (err as Error).message);
+            notify("Micrófono", (err as Error).message, "error");
+          }
+        })();
+      }),
+    ];
+
+    return () => {
+      clearInterval(id);
+      void Promise.all(unsubs).then((fns) => fns.forEach((u) => u()));
+    };
   }, [ready, config.onboardingComplete, config.autoListen]);
+
+  // Auto-guardar ajustes (avatar, nombre, API…) sin depender del botón Guardar
+  useEffect(() => {
+    if (!ready || !config.onboardingComplete) return;
+    const t = window.setTimeout(() => {
+      const next = { ...config };
+      configRef.current = next;
+      syncAiProvider(next);
+      void saveConfig(next);
+      void emit("mori://avatar-look", avatarLookFromConfig(next));
+      void emit("mori://name", assistantName(next));
+      void emit("mori://mic-config", next);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [ready, config]);
 
   useEffect(() => {
     void emit("mori://avatar-state", avatarState);
@@ -202,7 +390,9 @@ export default function App() {
     void emit("mori://name", assistantName(config));
   }, [config.assistantName]);
 
-  const handleUserTextRef = useRef<(text: string) => Promise<void>>(async () => {});
+  useEffect(() => {
+    void emit("mori://avatar-look", avatarLookFromConfig(config));
+  }, [config.avatarStyle, config.avatarEmoji, config.avatarImagePath]);
 
   useEffect(() => {
     voiceEngine.setListeners({
@@ -282,30 +472,75 @@ export default function App() {
     return `${name} · hola ${config.userName}`;
   }, [config.userName, name]);
 
+  async function wakeAssistant(announce = true) {
+    const cfg = configRef.current;
+    const n = assistantName(cfg);
+    setAssistantActive(true);
+    activeRef.current = true;
+    voiceEngine.arm();
+    void emit("mori://assistant-active", true);
+    setListening(true);
+    setAvatarState("listening");
+    void emit("mori://avatar-state", "listening");
+    try {
+      if (cfg.overlayMode !== "window") {
+        await startCompanionVoice(cfg);
+      } else {
+        await voiceEngine.startAlwaysOn(cfg);
+      }
+    } catch {
+      voiceEngine.forceWakeWordListen(cfg);
+    }
+    notify(n, "Activa. Escuchando.", "success");
+    if (announce) void voiceEngine.speak(cfg, `Hola, soy ${n}. Dime.`);
+  }
+
+  async function sleepAssistant(_announce = false, _spoken = "") {
+    const cfg = configRef.current;
+    const n = assistantName(cfg);
+    setAssistantActive(false);
+    activeRef.current = false;
+    setListening(false);
+    setAvatarState("idle");
+    void emit("mori://avatar-state", "idle");
+    void emit("mori://assistant-active", false);
+    notify(n, "Durmiendo.", "info");
+    // Silent on purpose — never coach wake / Activar out loud
+    voiceEngine.stopSpeaking();
+    voiceEngine.sleepFully();
+    void emit("mori://mic-stop");
+    void realtimeVoice.stop().catch(() => undefined);
+  }
+
   function toggleAssistantActive(force?: boolean) {
     const next = force ?? !activeRef.current;
-    setAssistantActive(next);
-    activeRef.current = next;
-    const n = assistantName(configRef.current);
-    const cfg = configRef.current;
-    if (next) {
-      notify(n, "Activa. Te escucho.", "success");
-      setListening(true);
-      setAvatarState("listening");
-      voiceEngine.forceWakeWordListen(cfg);
-      void voiceEngine.speak(cfg, `Hola, soy ${n}. Dime.`);
-    } else {
-      notify(n, `Desactivada. Di “${n} activate” para volver.`, "info");
-      setListening(false);
-      setAvatarState("idle");
-      voiceEngine.forceWakeWordListen(cfg);
-      void voiceEngine.speak(cfg, `Vale, me desactivo. Llámame cuando quieras.`);
-    }
+    if (next) void wakeAssistant(true);
+    else void sleepAssistant(false);
   }
 
   async function persistConfig(next: MoriConfig) {
     setConfig(next);
     await saveConfig(next);
+    void emit("mori://avatar-look", avatarLookFromConfig(next));
+  }
+
+  async function minimizeToAvatar() {
+    const next = { ...configRef.current, ...config, overlayMode: "floating" as const };
+    await persistConfig(next);
+    configRef.current = next;
+    try {
+      await emit("mori://island-companion");
+      await emit("mori://assistant-active", true);
+      await applyOverlay("floating");
+      await invoke("hide_main_window");
+      if (next.autoListen !== false) {
+        await new Promise((r) => window.setTimeout(r, 300));
+        await startCompanionVoice(next);
+      }
+      notify(assistantName(next), "Modo avatar. Te escucho desde la isla.", "success");
+    } catch (err) {
+      notify("Overlay", (err as Error).message, "error");
+    }
   }
 
   async function handleOnboarding(patch: Partial<MoriConfig>) {
@@ -319,22 +554,22 @@ export default function App() {
     }
     const next = await updateConfig({
       ...patch,
-      autoListen: true,
-      speakReplies: true,
-      ttsProvider: voicePath ? "local" : "local",
+      onboardingComplete: true,
+      autoListen: patch.autoListen ?? true,
+      speakReplies: patch.speakReplies ?? true,
+      ttsProvider: patch.ttsProvider || (patch.apiKey ? "openai" : "local"),
       overlayMode: "floating",
-      localVoicePath: voicePath,
+      localVoicePath: voicePath || patch.localVoicePath,
       assistantName: patch.assistantName || "Mori",
     });
     setConfig(next);
     configRef.current = next;
     setAvatarState("listening");
     const n = assistantName(next);
-    notify(n, `${next.userName}, ya te escucho.`, "success");
-    await voiceEngine.startAlwaysOn(next);
+    notify(n, `${next.userName}, te escucho.`, "success");
     await applyOverlay("floating");
-    await invoke("hide_main_window"); // park off-screen — mic stays alive
-    voiceEngine.resumeListening();
+    await invoke("hide_main_window");
+    await startCompanionVoice(next);
     setAssistantActive(true);
     void emit("mori://name", n);
     const line = `Hola ${next.userName}. Soy ${n}. Pregúntame lo que quieras.`;
@@ -369,16 +604,43 @@ export default function App() {
   /** Speak immediately, then run the action (no “work then talk” lag). */
   function speakThen(content: string, userText: string, action: () => Promise<void>) {
     void pushAssistantReply(content, userText);
-    void action().catch((err) => {
-      notify(assistantName(configRef.current), (err as Error).message, "error");
-    });
+    void emit("mori://island-status", content.slice(0, 42));
+    void action()
+      .catch((err) => {
+        notify(assistantName(configRef.current), (err as Error).message, "error");
+        void emit("mori://island-status", "error");
+      })
+      .finally(() => {
+        // Guarantee mic returns even if TTS path glitches
+        window.setTimeout(() => {
+          if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
+        }, 800);
+      });
   }
 
-  async function handleUserText(text: string) {
+  async function handleUserText(
+    text: string,
+    opts?: { source?: "voice" | "typed" },
+  ) {
+    try {
+      await handleUserTextInner(text, opts);
+    } catch (err) {
+      agentLog("main.turn.err", (err as Error).message || String(err));
+      notify(assistantName(configRef.current), (err as Error).message || "Error", "error");
+      voiceEngine.resumeListening();
+    }
+  }
+
+  async function handleUserTextInner(
+    text: string,
+    opts?: { source?: "voice" | "typed" },
+  ) {
     if (!text.trim()) {
       voiceEngine.resumeListening();
       return;
     }
+
+    const fromVoice = opts?.source !== "typed";
 
     // Interrupt previous answer instead of ignoring the new question
     if (busy) {
@@ -392,19 +654,62 @@ export default function App() {
     // Instant dictionary fix (no network) — enough for move/open/wake
     let trimmed = correctWithDictionary(text, cfg).text.trim();
     if (!trimmed) {
+      agentLog("main.drop.empty-after-dict", text.slice(0, 80));
       voiceEngine.resumeListening();
       return;
     }
 
-    let intent = detectConversationIntent(trimmed);
+    // Sleep with mic off — voice wake is impossible; ignore any stray transcripts
+    const pending = !!pendingConfirmRef.current;
+    const named = mentionsAssistantName(trimmed, cfg);
+    if (!activeRef.current && !pending) {
+      agentLog("main.sleep.ignore", trimmed.slice(0, 80));
+      voiceEngine.sleepFully();
+      return;
+    }
+
+    // Parse commands on text without the wake name
+    const withoutName = stripAssistantName(trimmed, cfg);
+    let intent = detectConversationIntent(withoutName);
+    // Activate/deactivate patterns need the name still in the string
     let cmd = parseVoiceCommand(trimmed, cfg);
+    if (cmd.type === "none" && withoutName !== trimmed) {
+      cmd = parseVoiceCommand(withoutName, cfg);
+    }
+
+    if (fromVoice) {
+      agentLog("main.heard", {
+        raw: text.slice(0, 120),
+        trimmed: trimmed.slice(0, 120),
+        withoutName: withoutName.slice(0, 120),
+        named,
+        intent,
+        cmd,
+        active: activeRef.current,
+      });
+    }
+
+    // Voice noise / Whisper hallucinations → do not start a conversation
+    if (
+      fromVoice &&
+      !pending &&
+      cmd.type === "none" &&
+      !looksLikeIntentionalSpeech(withoutName || trimmed)
+    ) {
+      agentLog("main.drop.noise", withoutName.slice(0, 80));
+      voiceEngine.resumeListening();
+      return;
+    }
+
+    // Island shows only real turns
+    void emit("mori://island-status", trimmed.slice(0, 42));
     const isInstantCmd = cmd.type !== "none";
 
     // Heavy understandVoice ONLY for free chat (saves hundreds of ms on commands)
     let addressed = true;
     let clarify = false;
     let clarifyQuestion: string | null = null;
-    if (!isInstantCmd && !pendingConfirmRef.current && !holdRef.current) {
+    if (!isInstantCmd && !pending && !holdRef.current) {
       const recentContext = messagesRef.current
         .slice(-3)
         .map((m) => `${m.role}: ${m.content}`)
@@ -416,11 +721,22 @@ export default function App() {
         useLlmPolish: false,
       });
       trimmed = understanding.text.trim() || trimmed;
+      // Activa → no exigir nombre otra vez (modo chatbot)
+      if (!activeRef.current && !mentionsAssistantName(trimmed, cfg)) {
+        voiceEngine.resumeListening();
+        return;
+      }
       intent = understanding.intent;
-      addressed = understanding.addressed;
+      addressed = activeRef.current ? true : understanding.addressed;
       clarify = understanding.clarify;
       clarifyQuestion = understanding.clarifyQuestion;
+      const stripped = stripAssistantName(trimmed, cfg);
       cmd = parseVoiceCommand(trimmed, cfg);
+      if (cmd.type === "none") cmd = parseVoiceCommand(stripped, cfg);
+      trimmed = stripped || trimmed;
+    } else if (cmd.type !== "activate" && cmd.type !== "deactivate") {
+      // Keep display/log text with name; execute body without it
+      trimmed = withoutName || trimmed;
     }
 
     // Confirmation gate (low confidence / important actions)
@@ -446,11 +762,45 @@ export default function App() {
           });
           return;
         }
+        if (pending.kind === "tool" && pending.tool) {
+          voiceEngine.pauseListening();
+          setBusy(true);
+          setAvatarState("thinking");
+          try {
+            const result = await runConfirmedTool(
+              configRef.current,
+              pending.tool,
+              messagesRef.current,
+              abortRef.current?.signal,
+            );
+            const am: ChatMessage = {
+              id: uid(),
+              role: "assistant",
+              content: result.text,
+              createdAt: new Date().toISOString(),
+            };
+            setMessages((m) => [...m, am]);
+            void saveMessage(am).catch(() => undefined);
+            if (configRef.current.speakReplies) {
+              void voiceEngine.speak(configRef.current, result.text);
+            } else {
+              voiceEngine.resumeListening();
+            }
+          } catch (err) {
+            const msg = (err as Error).message || String(err);
+            notify(assistantName(cfg), msg, "error");
+            voiceEngine.resumeListening();
+          } finally {
+            setBusy(false);
+            if (activeRef.current) setAvatarState("listening");
+          }
+          return;
+        }
         trimmed = pending.text;
         cmd = parseVoiceCommand(trimmed, cfg);
       } else if (intent === "confirm_no" || intent === "cancel") {
         pendingConfirmRef.current = null;
-        await pushAssistantReply("Vale, no hago nada.", trimmed);
+        await pushAssistantReply("Okay, I won't do that.", trimmed);
         return;
       } else {
         pendingConfirmRef.current = null;
@@ -460,25 +810,35 @@ export default function App() {
     if (holdRef.current) {
       if (intent === "continue") {
         holdRef.current = false;
-        await pushAssistantReply("Sigo.", trimmed);
+        await pushAssistantReply("Continuing.", trimmed);
         return;
       }
       if (intent === "cancel") {
         holdRef.current = false;
         abortRef.current?.abort();
         voiceEngine.stopSpeaking();
-        await pushAssistantReply("Cancelado.", trimmed);
+        await pushAssistantReply("Cancelled.", trimmed);
         return;
       }
-      voiceEngine.resumeListening();
-      return;
+      // Real commands OR questions (clima/hora/chat) break out of “espera”
+      const { needsLiveInfo } = await import("./core/info/liveContext");
+      if (cmd.type !== "none" || needsLiveInfo(trimmed) || trimmed.length > 12) {
+        holdRef.current = false;
+      } else {
+        voiceEngine.resumeListening();
+        return;
+      }
     }
 
     if (intent === "hold" && activeRef.current) {
       holdRef.current = true;
       abortRef.current?.abort();
       voiceEngine.stopSpeaking();
-      await pushAssistantReply("Vale, espero.", trimmed);
+      await pushAssistantReply("Okay, holding. Say a command or “continue”.", trimmed);
+      // Auto-release hold so she never stays mute forever
+      window.setTimeout(() => {
+        if (holdRef.current) holdRef.current = false;
+      }, 25_000);
       return;
     }
 
@@ -491,23 +851,16 @@ export default function App() {
     }
 
     if (intent === "continue" && activeRef.current && cmd.type === "none") {
-      await pushAssistantReply("Dime.", trimmed);
+      await pushAssistantReply("Te escucho.", trimmed);
       return;
     }
 
-    // Wake / sleep always work (even when "desactivada")
     if (cmd.type === "activate") {
       if (activeRef.current) {
         voiceEngine.forceWakeWordListen(cfg);
         return;
       }
-      setAssistantActive(true);
-      activeRef.current = true;
-      setListening(true);
-      setAvatarState("listening");
-      void emit("mori://avatar-state", "listening");
-      voiceEngine.forceWakeWordListen(cfg); // mic ON immediately
-      notify(assistantName(cfg), "Activa. Te escucho.", "success");
+      void wakeAssistant(false);
       void pushAssistantReply(`Aquí estoy. Te escucho.`, trimmed);
       return;
     }
@@ -521,34 +874,48 @@ export default function App() {
           // ignore
         }
       }
-      setAssistantActive(false);
-      activeRef.current = false;
-      setListening(false);
-      setAvatarState("idle");
-      void emit("mori://avatar-state", "idle");
-      voiceEngine.forceWakeWordListen(cfg); // keep wake-word mic alive NOW
-      notify(assistantName(cfg), "Desactivada. Di activate para volver.", "info");
-      void pushAssistantReply(
-        `Me desactivo. Di “${assistantName(cfg)} activate” cuando me necesites.`,
-        trimmed,
-      );
+      const userMsg: ChatMessage = {
+        id: uid(),
+        role: "user",
+        content: trimmed,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((m) => [...m, userMsg]);
+      void saveMessage(userMsg).catch(() => undefined);
+      // No spoken line — user asked for silence on sleep
+      void sleepAssistant(false);
       return;
     }
 
-    // While deactivated: ignore chat — but allow location/permissions setup
-    if (
-      !activeRef.current &&
-      cmd.type !== "location" &&
-      cmd.type !== "desktop" &&
-      cmd.type !== "quit" &&
-      cmd.type !== "open" &&
-      cmd.type !== "web_search"
-    ) {
+    // Troko day commands (tasks / focus / habits / tidy / mail draft)
+    {
+      const dayCmd =
+        detectDayCommand(withoutName || trimmed) || detectDayCommand(trimmed);
+      if (dayCmd) {
+        voiceEngine.pauseListening();
+        try {
+          const result = await runDayCommand(dayCmd);
+          if (result.handled) {
+            void pushAssistantReply(result.spoken, trimmed);
+            return;
+          }
+        } catch (err) {
+          void pushAssistantReply(
+            `No pude: ${(err as Error).message}`.slice(0, 160),
+            trimmed,
+          );
+          return;
+        }
+      }
+    }
+
+    // While deactivated: ignore everything except wake (handled above)
+    if (!activeRef.current) {
       voiceEngine.resumeListening();
       return;
     }
 
-    // Talking to someone else in the room — don't steal the turn
+    // Name gate already applied; keep for understandVoice ambient edge cases
     if (!addressed && cmd.type === "none") {
       voiceEngine.resumeListening();
       return;
@@ -561,6 +928,10 @@ export default function App() {
       (cmd.type === "open" ||
         /borra|elimina|olvida|envia|paga|desinstala/i.test(trimmed))
     ) {
+      agentLog("main.clarify.block", {
+        cmd,
+        question: clarifyQuestion.slice(0, 120),
+      });
       pendingConfirmRef.current =
         cmd.type === "open"
           ? {
@@ -588,14 +959,14 @@ export default function App() {
       setConfig(next);
       configRef.current = next;
       void emit("mori://name", cmd.name);
-      await pushAssistantReply(`Perfecto. A partir de ahora me llamo ${cmd.name}.`, trimmed);
+      await pushAssistantReply(`Vale. A partir de ahora llámame ${cmd.name}.`, trimmed);
       return;
     }
 
     if (cmd.type === "move") {
       voiceEngine.pauseListening();
       speakThen(
-        `Me pongo ${describeMoveDirection(cmd.direction)}.`,
+        `Me muevo ${describeMoveDirection(cmd.direction)}.`,
         trimmed,
         async () => {
           await invoke("move_overlay", { direction: cmd.direction });
@@ -606,282 +977,329 @@ export default function App() {
 
     if (cmd.type === "settings") {
       voiceEngine.pauseListening();
-      speakThen("Abro ajustes.", trimmed, async () => {
+      speakThen("Abro el panel completo.", trimmed, async () => {
         await invoke("show_main_window");
+        await startLocalVoice(configRef.current);
       });
+      return;
+    }
+
+    // ── Live facts (weather / time / date / where) — no GPT ──
+    if (cmd.type === "none") {
+      try {
+        const { answerFastFact } = await import("./core/info/liveContext");
+        const fact = await answerFastFact(
+          trimmed,
+          cfg.city || "Guadalajara, Spain",
+          cfg.useLiveLocation !== false,
+          "es",
+        );
+        if (fact) {
+          voiceEngine.pauseListening();
+          await pushAssistantReply(fact, trimmed);
+          return;
+        }
+      } catch {
+        // fall through to brain
+      }
+    }
+
+    // ── Agent fast-path (no GPT): open / type / paste / reminders ──
+    // Opening apps does NOT need Accesibilidad. Typing/paste does.
+    // Invoke FIRST (log in Rust too) — never wait on TTS before open/quit.
+    if (cmd.type === "open") {
+      voiceEngine.pauseListening();
+      agentLog("main.open.start", { target: cmd.target, label: cmd.label });
+      try {
+        await invoke("open_external", { target: cmd.target });
+        agentLog("main.open.ok", cmd.target);
+        void pushAssistantReply(`Abro ${cmd.label}.`, trimmed);
+        void emit("mori://island-status", `Abro ${cmd.label}`.slice(0, 42));
+      } catch (err) {
+        agentLog("main.open.err", (err as Error).message);
+        notify(assistantName(cfg), (err as Error).message, "error");
+        void pushAssistantReply(`No pude abrir ${cmd.label}.`, trimmed);
+      } finally {
+        window.setTimeout(() => {
+          if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
+        }, 800);
+      }
       return;
     }
 
     if (cmd.type === "web_search") {
       voiceEngine.pauseListening();
-      speakThen(`Busco “${cmd.query}” en ${cmd.browser}.`, trimmed, async () => {
+      agentLog("main.search.start", { query: cmd.query, browser: cmd.browser });
+      try {
         try {
           await invoke("open_url_in_app", { app: cmd.browser, url: cmd.url });
         } catch {
           await invoke("open_external", { target: cmd.url });
         }
-      });
-      return;
-    }
-
-    if (cmd.type === "open") {
-      voiceEngine.pauseListening();
-      speakThen(`Abro ${cmd.label}.`, trimmed, async () => {
-        await invoke("open_external", { target: cmd.target });
-      });
+        agentLog("main.search.ok", cmd.query);
+        void pushAssistantReply(
+          `Busco “${cmd.query}” en ${cmd.browser}.`,
+          trimmed,
+        );
+      } catch (err) {
+        agentLog("main.search.err", (err as Error).message);
+        notify(assistantName(cfg), (err as Error).message, "error");
+      } finally {
+        window.setTimeout(() => {
+          if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
+        }, 800);
+      }
       return;
     }
 
     if (cmd.type === "quit") {
       voiceEngine.pauseListening();
-      speakThen(`Cierro ${cmd.label}.`, trimmed, async () => {
-        try {
-          await invoke("quit_app", { name: cmd.target });
-        } catch {
-          try {
-            await invoke("open_privacy_settings", { pane: "automation" });
-          } catch {
-            // ignore
-          }
-          notify(
-            assistantName(configRef.current),
-            `No pude cerrar ${cmd.label}. Revisa Automatización.`,
-            "error",
-          );
-        }
+      agentLog("main.quit.start", { target: cmd.target, label: cmd.label });
+      try {
+        const result = await invoke<string>("quit_app", { name: cmd.target });
+        agentLog("main.quit.ok", result || cmd.target);
+        void pushAssistantReply(
+          result?.trim() || `Cierro ${cmd.label}.`,
+          trimmed,
+        );
+        void emit("mori://island-status", `Cierro ${cmd.label}`.slice(0, 42));
+      } catch (err) {
+        const msg = (err as Error).message || String(err);
+        agentLog("main.quit.err", msg);
+        notify(assistantName(cfg), msg, "error");
+        // Never pretend success — old path said “Cierro…” even when kill failed
+        void pushAssistantReply(
+          `No pude cerrar ${cmd.label}. ${msg}`.slice(0, 180),
+          trimmed,
+        );
+      } finally {
+        window.setTimeout(() => {
+          if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
+        }, 800);
+      }
+      return;
+    }
+
+    if (cmd.type === "create_reminder") {
+      const title = cmd.title.trim();
+      if (!title) {
+        await pushAssistantReply(
+          "¿Qué añado a Recordatorios? Ejemplo: crea un recordatorio comprar leche.",
+          trimmed,
+        );
+        return;
+      }
+      voiceEngine.pauseListening();
+      speakThen(`Recordatorio: ${title}.`, trimmed, async () => {
+        await invoke("create_reminder", { title });
       });
       return;
     }
 
-    if (cmd.type === "location") {
+    if (cmd.type === "type_in_app") {
+      const { resolveTextToType } = await import("./core/commands/typeIntoApp");
+      const payload = resolveTextToType(cmd.text);
+      if (!payload.trim()) {
+        await pushAssistantReply(
+          `¿Qué escribo en ${cmd.label}? Ejemplo: “noe escribe hola en telegram”.`,
+          trimmed,
+        );
+        return;
+      }
       voiceEngine.pauseListening();
-      if (cmd.action === "enable") {
-        const next = await updateConfig({ useLiveLocation: true });
-        setConfig(next);
-        configRef.current = next;
-        const live = await getLiveLocation(true);
-        if (!live) {
-          try {
-            await invoke("open_privacy_settings", { pane: "location" });
-          } catch {
-            // ignore
-          }
-          await pushAssistantReply(
-            "Activo la ubicación. Si macOS pide permiso, acepta. También en Ajustes → Privacidad → Ubicación.",
-            trimmed,
-          );
-        } else {
-          await pushAssistantReply(
-            `Ubicación activa. Te sitúo cerca de ${live.label}.`,
-            trimmed,
-          );
-        }
-        return;
-      }
-      if (cmd.action === "disable") {
-        const next = await updateConfig({ useLiveLocation: false });
-        setConfig(next);
-        configRef.current = next;
-        await pushAssistantReply("De acuerdo, ya no uso el GPS.", trimmed);
-        return;
-      }
-      if (cmd.action === "permissions") {
+      speakThen(`Escribo: ${payload}`, trimmed, async () => {
         try {
-          await invoke("request_accessibility");
-          await invoke("open_privacy_settings", { pane: "automation" });
+          await invoke("open_external", { target: cmd.target });
         } catch {
           // ignore
         }
-        await pushAssistantReply(
-          "Abro los permisos del Mac: Accesibilidad y Automatización. Activa MORI AI en ambas listas.",
-          trimmed,
-        );
-        return;
-      }
-      // where
-      const live = await getLiveLocation(true);
-      if (!live) {
-        await pushAssistantReply(
-          "No tengo ubicación. Di “activa la ubicación” o concédeme permiso en Privacidad del Mac.",
-          trimmed,
-        );
-      } else {
-        await pushAssistantReply(`Estás cerca de ${live.label}.`, trimmed);
-      }
+        await invoke("type_in_app", {
+          app: cmd.target,
+          text: payload,
+          newDocument: cmd.newDocument,
+          pressEnter: cmd.pressEnter,
+        });
+      });
       return;
     }
 
     if (cmd.type === "desktop") {
-      voiceEngine.pauseListening();
       if (cmd.confirm) {
         pendingConfirmRef.current = {
           text: trimmed,
           kind: "desktop",
           desktop: { action: cmd.action, label: cmd.label },
         };
-        void pushAssistantReply(
+        await pushAssistantReply(
           `¿Seguro que quieres ${cmd.label}? Di sí o no.`,
           trimmed,
         );
         return;
       }
+      voiceEngine.pauseListening();
+      if (/update|brew|actualiz/i.test(cmd.action)) {
+        void (async () => {
+          try {
+            const result = await invoke<string>("desktop_action", {
+              action: cmd.action,
+            });
+            await pushAssistantReply(result || `${cmd.label}.`, trimmed);
+          } catch (err) {
+            await pushAssistantReply(
+              `No pude actualizar: ${(err as Error).message}`.slice(0, 160),
+              trimmed,
+            );
+          }
+        })();
+        return;
+      }
       speakThen(`${cmd.label}.`, trimmed, async () => {
-        const trusted = await invoke<boolean>("check_accessibility");
-        if (
-          !trusted &&
-          ["lock", "spotlight", "copy", "paste", "quit_front", "close_window"].some(
-            (a) => cmd.action.includes(a) || a === cmd.action,
-          )
-        ) {
-          await invoke("open_privacy_settings", { pane: "accessibility" });
-          throw new Error("Falta Accesibilidad para MORI AI");
-        }
         await invoke("desktop_action", { action: cmd.action });
       });
       return;
     }
 
-    trimmed = stripAssistantName(trimmed, cfg);
-    if (!trimmed) {
+    if (cmd.type === "screen_copy") {
+      voiceEngine.pauseListening();
+      setBusy(true);
+      setAvatarState("thinking");
+      const sc = cmd.cmd;
+      void (async () => {
+        try {
+          const { resolveScreenText } = await import("./core/commands/readScreenText");
+          const { executeTool } = await import("./core/agent/runner");
+          const text = await resolveScreenText(cfg, sc);
+          await executeTool("clipboard_set", { text });
+          if (sc.destination.kind === "speak") {
+            await pushAssistantReply(
+              text.length > 1200 ? `${text.slice(0, 1200)}…` : text,
+              trimmed,
+            );
+            return;
+          }
+          if (sc.destination.kind === "clipboard") {
+            await pushAssistantReply("Listo — está en el portapapeles.", trimmed);
+            return;
+          }
+          const typed = await executeTool("type_in_app", {
+            app: sc.destination.app,
+            text,
+            newDocument: sc.destination.newDocument,
+            pressEnter: sc.destination.pressEnter,
+          });
+          if (typed.isError) throw new Error(typed.content);
+          await pushAssistantReply(
+            `Listo: pegado en ${sc.destination.label}${sc.destination.pressEnter ? "" : " (sin enviar)"}.`,
+            trimmed,
+          );
+        } catch (err) {
+          const msg = (err as Error).message || String(err);
+          notify(assistantName(cfg), msg, "error");
+          await pushAssistantReply(`No pude hacerlo: ${msg}`, trimmed);
+        } finally {
+          setBusy(false);
+          if (activeRef.current) setAvatarState("listening");
+        }
+      })();
+      return;
+    }
+
+    // ── Brain + Agent tools loop (free chat / vague work) ──
+    if (!activeRef.current) {
       voiceEngine.resumeListening();
       return;
     }
+
     voiceEngine.pauseListening();
+    setBusy(true);
+    setAvatarState("thinking");
+    setInput("");
+    abortRef.current?.abort();
+    const abort = new AbortController();
+    abortRef.current = abort;
 
-    // Fast path: weather / time / date / dónde estoy
-    const fast = await answerFastFact(
-      trimmed,
-      cfg.city,
-      cfg.useLiveLocation !== false,
-    ).catch(() => null);
-    if (fast) {
-      await pushAssistantReply(fast, trimmed);
-      return;
-    }
-
-    const forgetMatch = trimmed.match(/^olvida\s+(.+)/i);
-    if (forgetMatch?.[1]) {
-      try {
-        const n = await forgetMemory(forgetMatch[1]);
-        const reply: ChatMessage = {
-          id: uid(),
-          role: "assistant",
-          content:
-            n > 0
-              ? `Hecho. Olvidé ${n} recuerdo(s) relacionados con “${forgetMatch[1]}”.`
-              : `No encontré memorias que coincidan con “${forgetMatch[1]}”.`,
-          createdAt: new Date().toISOString(),
-        };
-        setMessages((m) => [...m, {
-          id: uid(),
-          role: "user",
-          content: trimmed,
-          createdAt: new Date().toISOString(),
-        }, reply]);
-        await saveMessage({
-          id: uid(),
-          role: "user",
-          content: trimmed,
-          createdAt: new Date().toISOString(),
-        });
-        await saveMessage(reply);
-        setAvatarState("smile");
-        if (configRef.current.speakReplies) {
-          void voiceEngine.speak(configRef.current, reply.content);
-        } else {
-          voiceEngine.resumeListening();
-        }
-        return;
-      } catch (err) {
-        notify("Memoria", (err as Error).message, "error");
-        voiceEngine.resumeListening();
-      }
-    }
-
-    if (/dicta|modo dictado|escribe en cursor/i.test(trimmed)) {
-      await startDictation();
-      return;
-    }
-
-    const userMsg: ChatMessage = {
+    const userMsgBrain: ChatMessage = {
       id: uid(),
       role: "user",
       content: trimmed,
       mode: "conversation",
       createdAt: new Date().toISOString(),
     };
-    setMessages((m) => [...m, userMsg]);
-    setInput("");
-    setBusy(true);
-    setAvatarState("thinking");
-    setStreaming("…");
-    void saveMessage(userMsg).catch(() => undefined);
-
-    abortRef.current?.abort();
-    const abort = new AbortController();
-    abortRef.current = abort;
+    setMessages((m) => [...m, userMsgBrain]);
+    void saveMessage(userMsgBrain).catch(() => undefined);
 
     try {
-      if (!configRef.current.apiKey) {
-        throw new Error("Falta la API key en Ajustes. Doble clic en el avatar para abrirlos.");
+      if (configRef.current.voiceBackend === "local") {
+        // Ollama / Xiaozhi local — no OpenAI key required
+      } else if (configRef.current.allowCloudChat !== true) {
+        throw new Error(
+          "Chat en la nube desactivado. Usa Voz local (Ollama) o actívalo en Ajustes → Privacidad.",
+        );
+      } else if (!configRef.current.apiKey) {
+        throw new Error(
+          "Falta la API key en Ajustes. Haz doble clic en el avatar para abrirlos.",
+        );
       }
-
-      // Skip network weather fetch unless the question needs it
-      const liveContext = await gatherLiveContext(
-        trimmed,
-        configRef.current.city,
-        configRef.current.useLiveLocation !== false,
-      ).catch(() => "");
-
-      const history = [...messagesRef.current, userMsg].slice(-4);
-      const full = await streamChat(
+      void emit("mori://island-status", "pensando…");
+      const brain = await runBrainTurn(
         configRef.current,
-        history,
-        "",
-        {
-          signal: abort.signal,
-          onToken: (token) => setStreaming(token),
-        },
-        liveContext,
+        trimmed,
+        messagesRef.current,
+        { signal: abort.signal },
       );
 
-      if (!full) {
-        throw new Error("No recibí respuesta. Intenta de nuevo.");
+      if (brain.pendingConfirm) {
+        pendingConfirmRef.current = {
+          text: trimmed,
+          kind: "tool",
+          tool: brain.pendingConfirm,
+        };
       }
+
+      void emit(
+        "mori://island-status",
+        brain.toolSummaries.length
+          ? brain.toolSummaries[0].slice(0, 42)
+          : brain.text.slice(0, 42),
+      );
 
       const assistantMsg: ChatMessage = {
         id: uid(),
         role: "assistant",
-        content: full,
+        content: brain.text,
         createdAt: new Date().toISOString(),
       };
       setMessages((m) => [...m, assistantMsg]);
-      setStreaming("");
       void saveMessage(assistantMsg).catch(() => undefined);
-      void extractAndStoreMemories(configRef.current, trimmed, full).catch(
-        () => undefined,
-      );
+      void extractAndStoreMemories(
+        configRef.current,
+        trimmed,
+        brain.text,
+      ).catch(() => undefined);
 
       setAvatarState("smile");
       if (configRef.current.speakReplies) {
-        void voiceEngine.speak(configRef.current, full);
+        void voiceEngine.speak(configRef.current, brain.text);
       } else {
         voiceEngine.resumeListening();
       }
     } catch (err) {
-      if ((err as Error).name === "AbortError") return;
-      setStreaming("");
-      setAvatarState("surprise");
+      if ((err as Error).name === "AbortError") {
+        voiceEngine.resumeListening();
+        return;
+      }
       const msg = (err as Error).message || "Error al responder";
       notify(assistantName(configRef.current), msg, "error");
-      // Still speak a short error so the user hears feedback
       void voiceEngine.speak(
         configRef.current,
-        "No pude responder ahora. Revisa la conexión o la API key.",
+        "No pude terminar. Revisa la API key o los permisos.",
       );
     } finally {
       setBusy(false);
+      if (activeRef.current) setAvatarState("listening");
     }
+    return;
+
   }
 
   handleUserTextRef.current = handleUserText;
@@ -952,6 +1370,13 @@ export default function App() {
           name={name}
           active={assistantActive}
         />
+        <button
+          type="button"
+          className="mori-btn mori-btn-primary text-sm"
+          onClick={() => void minimizeToAvatar()}
+        >
+          Solo avatar
+        </button>
       </header>
 
       <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[280px_1fr]">
@@ -960,9 +1385,18 @@ export default function App() {
             state={assistantActive ? avatarState : "idle"}
             mouthOpen={mouth}
             size={220}
+            style={config.avatarStyle || "girl"}
+            emoji={
+              config.avatarStyle === "boy"
+                ? "👦"
+                : config.avatarStyle === "girl"
+                  ? "👩"
+                  : config.avatarEmoji || "👩"
+            }
+            imagePath={config.avatarImagePath || ""}
           />
           <p className="mt-2 text-center text-xs" style={{ color: "var(--mori-muted)" }}>
-            {assistantActive ? "Activa · te escucha" : "DESACTIVADA"}
+            {assistantActive ? "Active · listening" : "SLEEPING"}
           </p>
           <div className="mt-4 w-full">
             <VoiceControls
@@ -1008,7 +1442,7 @@ export default function App() {
               streaming={streaming}
               input={input}
               onInput={setInput}
-              onSend={() => void handleUserText(input)}
+              onSend={() => void handleUserText(input, { source: "typed" })}
               disabled={busy}
             />
           )}
@@ -1028,6 +1462,7 @@ export default function App() {
                 void persistConfig(config).then(() => applyOverlay(config.overlayMode));
                 notify("Overlay", `Modo ${config.overlayMode}`, "info");
               }}
+              onMinimizeToAvatar={() => void minimizeToAvatar()}
             />
           )}
           {tab === "plugins" && (

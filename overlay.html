@@ -8,7 +8,14 @@
       html,
       body,
       #root {
-        background: transparent !important;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        /* Near-black fill so macOS hit-tests the island (fully transparent = click-through) */
+        background: #000 !important;
+        pointer-events: auto !important;
       }
       body::before {
         display: none !important;

@@ -12,5 +12,7 @@
   <string>MORI usa tu ubicación para clima y contexto local.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>MORI controla apps del Mac (abrir, enfocar, volumen, capturas) mediante Automatización.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>MORI lee la pantalla para copiar texto visible y pegarlo en Notas, Telegram u otras apps cuando se lo pides.</string>
 </dict>
 </plist>

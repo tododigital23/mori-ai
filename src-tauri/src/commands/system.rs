@@ -1,17 +1,23 @@
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use super::config::agent_log;
 
 /// Quit one or more macOS apps. Soft quit then force-kill — works for most apps.
 #[tauri::command]
 pub fn quit_app(name: String) -> Result<String, String> {
     let raw = name.trim();
+    agent_log("native.quit.start", raw);
     if raw.is_empty() {
+        agent_log("native.quit.err", "empty name");
         return Err("No me dijiste qué app cerrar".into());
     }
 
     let apps = expand_app_list(raw);
     if apps.is_empty() {
+        agent_log("native.quit.err", &format!("unrecognized:{raw}"));
         return Err("No reconocí la app a cerrar".into());
     }
 
@@ -30,23 +36,28 @@ pub fn quit_app(name: String) -> Result<String, String> {
     if !closed.is_empty() {
         let list = closed.join(" y ");
         if failed.is_empty() {
-            return Ok(format!("Listo, cierro {list}."));
+            let msg = format!("Listo, cierro {list}.");
+            agent_log("native.quit.ok", &msg);
+            return Ok(msg);
         }
-        return Ok(format!(
-            "Cierro {list}. Problemas: {}",
-            failed.join("; ")
-        ));
+        let msg = format!("Cierro {list}. Problemas: {}", failed.join("; "));
+        agent_log("native.quit.partial", &msg);
+        return Ok(msg);
     }
 
     if !missing.is_empty() && failed.is_empty() {
-        return Ok(format!("{} no estaba abierto.", missing.join(" / ")));
+        let msg = format!("{} no estaba abierto.", missing.join(" / "));
+        agent_log("native.quit.missing", &msg);
+        return Ok(msg);
     }
 
-    Err(format!(
+    let err = format!(
         "No pude cerrar {}. Revisa Automatización para MORI AI. ({})",
         apps.join(" / "),
         failed.join("; ")
-    ))
+    );
+    agent_log("native.quit.err", &err);
+    Err(err)
 }
 
 enum QuitResult {
@@ -140,19 +151,40 @@ fn normalize_app_name(name: &str) -> Option<String> {
 }
 
 fn quit_one(app: &str) -> QuitResult {
-    // Never force-kill Finder — only hide
+    // Never force-kill Finder — only hide windows
     if app.eq_ignore_ascii_case("Finder") {
-        let _ = Command::new("osascript")
-            .args(["-e", r#"tell application "Finder" to close every window"#])
-            .status();
+        let _ = run_osascript_timeout(
+            r#"tell application "Finder" to close every window"#,
+            Duration::from_millis(1200),
+        );
         return QuitResult::Closed;
     }
 
     let process_names = process_aliases(app);
-    let was_running = is_app_running(app, &process_names);
+    let bundle = app_bundle_dirname(app);
+    let was_running = is_app_running_fast(&process_names, bundle.as_deref());
+    agent_log(
+        "native.quit.one",
+        &format!("{app} running={was_running} aliases={process_names:?} bundle={bundle:?}"),
+    );
 
-    // 1) Soft quit (fire and don't wait forever)
-    let script = format!(
+    if !was_running {
+        // Still ask AppleScript politely in case pgrep missed a weird name — but never hang
+        let soft = format!(
+            r#"try
+  tell application "{app}" to quit
+end try"#,
+            app = escape_applescript(app)
+        );
+        let _ = run_osascript_timeout(&soft, Duration::from_millis(800));
+        thread::sleep(Duration::from_millis(120));
+        if !is_app_running_fast(&process_names, bundle.as_deref()) {
+            return QuitResult::NotRunning;
+        }
+    }
+
+    // 1) Soft quit with hard timeout — Automation dialogs must NOT block the command
+    let soft = format!(
         r#"try
   tell application "{app}" to quit
 on error
@@ -162,77 +194,70 @@ on error
 end try"#,
         app = escape_applescript(app)
     );
-    let _ = Command::new("osascript").args(["-e", &script]).spawn();
+    match run_osascript_timeout(&soft, Duration::from_millis(1400)) {
+        Ok(_) => agent_log("native.quit.soft", &format!("{app}: ok/timeout-cleared")),
+        Err(e) => agent_log("native.quit.soft", &format!("{app}: {e}")),
+    }
 
-    // System Events quit by process name (quick)
+    thread::sleep(Duration::from_millis(180));
+    if !is_app_running_fast(&process_names, bundle.as_deref()) {
+        return QuitResult::Closed;
+    }
+
+    // 2) Force kill by exact process name (no Automation / Apple Events needed)
     for proc in &process_names {
-        let se = format!(
-            r#"try
-  tell application "System Events"
-    repeat with p in (every process whose name is "{proc}")
-      try
-        quit p
-      end try
-    end repeat
-  end tell
-end try"#,
-            proc = escape_applescript(proc)
+        let status = Command::new("killall").args(["-9", proc]).status();
+        agent_log(
+            "native.quit.killall",
+            &format!("{proc} => {:?}", status.map(|s| s.success())),
         );
-        let _ = Command::new("osascript").args(["-e", &se]).spawn();
     }
 
-    thread::sleep(Duration::from_millis(220));
+    // 3) Bundle-path pkill — catches renamed binaries inside Foo.app
+    if let Some(b) = bundle.as_deref() {
+        let pat = format!("/{b}/");
+        let status = Command::new("pkill").args(["-9", "-f", &pat]).status();
+        agent_log(
+            "native.quit.pkill",
+            &format!("{pat} => {:?}", status.map(|s| s.success())),
+        );
+    }
 
-    if !is_app_running(app, &process_names) {
+    thread::sleep(Duration::from_millis(160));
+    if !is_app_running_fast(&process_names, bundle.as_deref()) {
         return QuitResult::Closed;
     }
 
-    // 2) Force kill all known process names (what actually works without Automation)
-    for proc in &process_names {
-        let _ = Command::new("killall").arg(proc).status();
-    }
-    thread::sleep(Duration::from_millis(120));
+    // 4) Last soft attempt via `quit app` syntax (sometimes works when tell-application doesn't)
+    let alt = format!(
+        r#"try
+  quit app "{app}"
+end try"#,
+        app = escape_applescript(app)
+    );
+    let _ = run_osascript_timeout(&alt, Duration::from_millis(900));
+    thread::sleep(Duration::from_millis(140));
 
-    if !is_app_running(app, &process_names) {
+    if !is_app_running_fast(&process_names, bundle.as_deref()) {
         return QuitResult::Closed;
     }
 
-    // 3) SIGKILL
-    for proc in &process_names {
-        let _ = Command::new("killall").args(["-9", proc]).status();
-    }
-    thread::sleep(Duration::from_millis(120));
-
-    if !is_app_running(app, &process_names) {
-        return QuitResult::Closed;
-    }
-
-    if !was_running {
-        return QuitResult::NotRunning;
-    }
-    QuitResult::Failed("sigue abierto".into())
+    QuitResult::Failed("sigue abierto (killall/pkill no bastó)".into())
 }
 
-fn is_app_running(app: &str, aliases: &[String]) -> bool {
+/// Detect running apps with pgrep/pkill only — NEVER System Events.
+/// System Events `.output()` hangs for minutes on Automation permission dialogs;
+/// that made “cierra …” look broken while “abre …” (open -a) kept working.
+fn is_app_running_fast(aliases: &[String], bundle: Option<&str>) -> bool {
     for name in aliases {
         if is_process_running(name) {
             return true;
         }
     }
-    // AppleScript contains-check (catches odd process names)
-    let script = format!(
-        r#"try
-  tell application "System Events" to return (name of processes) contains "{app}"
-on error
-  return false
-end try"#,
-        app = escape_applescript(app)
-    );
-    if let Ok(out) = Command::new("osascript").args(["-e", &script]).output() {
-        if String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .eq_ignore_ascii_case("true")
-        {
+    if let Some(b) = bundle {
+        let pat = format!("/{b}/");
+        let status = Command::new("pgrep").args(["-f", &pat]).status();
+        if matches!(status, Ok(s) if s.success()) {
             return true;
         }
     }
@@ -240,23 +265,93 @@ end try"#,
 }
 
 fn is_process_running(name: &str) -> bool {
-    // Case-insensitive match on process name (not full command line)
-    let exact = Command::new("pgrep").args(["-ix", name]).status();
+    // Exact process name only — NEVER loose -i (matches "Chrome Helper" after quit)
+    let exact = Command::new("pgrep").args(["-x", name]).status();
     if matches!(exact, Ok(s) if s.success()) {
         return true;
     }
-    // Partial / spaced names e.g. "Google Chrome"
-    let loose = Command::new("pgrep").args(["-i", name]).status();
-    matches!(loose, Ok(s) if s.success())
+    let ci = Command::new("pgrep").args(["-ix", name]).status();
+    matches!(ci, Ok(s) if s.success())
+}
+
+/// Run osascript and kill it if it blocks (Automation prompts, hung AE).
+fn run_osascript_timeout(script: &str, timeout: Duration) -> Result<String, String> {
+    let mut child = Command::new("osascript")
+        .args(["-e", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => {
+                let mut stdout = String::new();
+                if let Some(mut out) = child.stdout.take() {
+                    let mut buf = Vec::new();
+                    let _ = out.read_to_end(&mut buf);
+                    stdout = String::from_utf8_lossy(&buf).trim().to_string();
+                }
+                return Ok(stdout);
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("osascript timeout".into());
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+fn app_bundle_dirname(app: &str) -> Option<&'static str> {
+    Some(match app {
+        "Safari" => "Safari.app",
+        "Firefox" => "Firefox.app",
+        "Google Chrome" => "Google Chrome.app",
+        "Microsoft Edge" => "Microsoft Edge.app",
+        "Brave Browser" => "Brave Browser.app",
+        "Opera" => "Opera.app",
+        "Arc" => "Arc.app",
+        "Telegram" => "Telegram.app",
+        "Discord" => "Discord.app",
+        "Spotify" => "Spotify.app",
+        "Cursor" => "Cursor.app",
+        "Slack" => "Slack.app",
+        "Notion" => "Notion.app",
+        "Figma" => "Figma.app",
+        "Terminal" => "Terminal.app",
+        "Visual Studio Code" => "Visual Studio Code.app",
+        "Notes" => "Notes.app",
+        "Calendar" => "Calendar.app",
+        "Mail" => "Mail.app",
+        "Messages" => "Messages.app",
+        "FaceTime" => "FaceTime.app",
+        "Photos" => "Photos.app",
+        "Music" => "Music.app",
+        "Reminders" => "Reminders.app",
+        "System Settings" => "System Settings.app",
+        "Calculator" => "Calculator.app",
+        "zoom.us" => "zoom.us.app",
+        "WhatsApp" => "WhatsApp.app",
+        "Signal" => "Signal.app",
+        "Canva" => "Canva.app",
+        "AnyDesk" => "AnyDesk.app",
+        _ => return None,
+    })
 }
 
 fn process_aliases(app: &str) -> Vec<String> {
     match app {
         "Safari" => vec!["Safari".into()],
         "Firefox" => vec!["firefox".into(), "Firefox".into()],
-        "Google Chrome" => vec!["Google Chrome".into(), "Chrome".into()],
-        "Microsoft Edge" => vec!["Microsoft Edge".into(), "Edge".into(), "MSEdge".into()],
-        "Brave Browser" => vec!["Brave Browser".into(), "Brave".into()],
+        "Google Chrome" => vec!["Google Chrome".into()],
+        "Microsoft Edge" => vec!["Microsoft Edge".into(), "MSEdge".into()],
+        "Brave Browser" => vec!["Brave Browser".into()],
         "Opera" => vec!["Opera".into()],
         "Arc" => vec!["Arc".into()],
         "Telegram" => vec!["Telegram".into()],
@@ -267,7 +362,7 @@ fn process_aliases(app: &str) -> Vec<String> {
         "Notion" => vec!["Notion".into()],
         "Figma" => vec!["Figma".into()],
         "Terminal" => vec!["Terminal".into()],
-        "Visual Studio Code" => vec!["Code".into(), "Electron".into()],
+        "Visual Studio Code" => vec!["Code".into()],
         "Notes" => vec!["Notes".into()],
         "Calendar" => vec!["Calendar".into()],
         "Mail" => vec!["Mail".into()],
@@ -280,6 +375,9 @@ fn process_aliases(app: &str) -> Vec<String> {
         "Calculator" => vec!["Calculator".into()],
         "zoom.us" => vec!["zoom.us".into(), "Zoom".into()],
         "WhatsApp" => vec!["WhatsApp".into()],
+        "Signal" => vec!["Signal".into()],
+        "Canva" => vec!["Canva".into()],
+        "AnyDesk" => vec!["AnyDesk".into()],
         "Finder" => vec!["Finder".into()],
         other => vec![other.to_string(), short_process_name(other).to_string()],
     }
@@ -335,7 +433,9 @@ pub fn open_url_in_app(app: String, url: String) -> Result<String, String> {
 #[tauri::command]
 pub fn open_external(target: String) -> Result<(), String> {
     let t = target.trim();
+    agent_log("native.open.start", t);
     if t.is_empty() {
+        agent_log("native.open.err", "empty target");
         return Err("Objetivo vacío".into());
     }
 
@@ -345,9 +445,12 @@ pub fn open_external(target: String) -> Result<(), String> {
             .status()
             .map_err(|e| e.to_string())?;
         return if status.success() {
+            agent_log("native.open.ok", t);
             Ok(())
         } else {
-            Err(format!("No pude abrir la URL: {t}"))
+            let err = format!("No pude abrir la URL: {t}");
+            agent_log("native.open.err", &err);
+            Err(err)
         };
     }
 
@@ -357,8 +460,10 @@ pub fn open_external(target: String) -> Result<(), String> {
             .status()
             .map_err(|e| e.to_string())?;
         return if status.success() {
+            agent_log("native.open.ok", "Safari");
             Ok(())
         } else {
+            agent_log("native.open.err", "browser");
             Err("No pude abrir el navegador".into())
         };
     }
@@ -370,12 +475,16 @@ fn open_or_focus_app(name: &str) -> Result<(), String> {
     let status = Command::new("open")
         .args(["-a", name])
         .status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            let msg = e.to_string();
+            agent_log("native.open.err", &format!("{name}: {msg}"));
+            msg
+        })?;
 
     if !status.success() {
-        return Err(format!(
-            "No encontré la app “{name}”. ¿Está instalada?"
-        ));
+        let err = format!("No encontré la app “{name}”. ¿Está instalada?");
+        agent_log("native.open.err", &err);
+        return Err(err);
     }
 
     let script = format!(
@@ -383,7 +492,7 @@ fn open_or_focus_app(name: &str) -> Result<(), String> {
         escape_applescript(name)
     );
     let _ = Command::new("osascript").args(["-e", &script]).spawn();
-
+    agent_log("native.open.ok", name);
     Ok(())
 }
 

@@ -9,7 +9,11 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "resign:macos": "bash scripts/resign-macos.sh",
+    "install:macos": "bash scripts/install-macos.sh",
+    "fix:ax": "bash scripts/fix-accessibility.sh",
+    "preflight": "bash scripts/preflight.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

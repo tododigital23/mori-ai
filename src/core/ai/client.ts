@@ -1,5 +1,7 @@
 import type { ChatMessage, MoriConfig } from "../types";
+import { buildOptimizedContext } from "./context";
 import { buildSystemPrompt, DICTATION_SYSTEM_PROMPT } from "./personality";
+import { getAiProvider, toChatTurns } from "./provider";
 
 export interface StreamHandlers {
   onToken: (token: string) => void;
@@ -8,13 +10,7 @@ export interface StreamHandlers {
   signal?: AbortSignal;
 }
 
-function assertKey(config: MoriConfig) {
-  if (!config.apiKey?.trim()) {
-    throw new Error("Configura tu API key de OpenAI en Ajustes.");
-  }
-}
-
-/** Fast non-streaming reply — better for voice companion latency. */
+/** Fast non-streaming reply — GPT-5.5 brain via AI Provider. */
 export async function quickChat(
   config: MoriConfig,
   messages: ChatMessage[],
@@ -22,38 +18,50 @@ export async function quickChat(
   liveContext = "",
   signal?: AbortSignal,
 ): Promise<string> {
-  assertKey(config);
-
-  const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0.5,
-      max_tokens: 70,
-      messages: [
-        {
-          role: "system",
-          content: buildSystemPrompt(config, memoryContext, liveContext),
-        },
-        ...messages
-          .filter((m) => m.role !== "system")
-          .map((m) => ({ role: m.role, content: m.content })),
-      ],
-    }),
+  const provider = getAiProvider();
+  const contextBits = [memoryContext, liveContext].filter(Boolean).join("\n\n");
+  const result = await provider.chat(config, {
+    task: "brain_fast",
+    maxTokens: 120,
     signal,
+    messages: [
+      {
+        role: "system",
+        content: buildSystemPrompt(config, contextBits, ""),
+      },
+      ...toChatTurns(messages),
+    ],
   });
+  return result.text;
+}
 
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`LLM error ${res.status}: ${text || res.statusText}`);
-  }
-
-  const json = await res.json();
-  return (json.choices?.[0]?.message?.content || "").trim();
+/**
+ * Preferred voice/chat path: optimized context + GPT-5.5.
+ * Does NOT send the full history — only recent turns + related memory.
+ */
+export async function smartChat(
+  config: MoriConfig,
+  userText: string,
+  history: ChatMessage[],
+  handlers?: StreamHandlers,
+): Promise<string> {
+  const optimized = await buildOptimizedContext(config, userText, history);
+  const provider = getAiProvider();
+  const result = await provider.chat(config, {
+    task: "brain",
+    maxTokens: 900,
+    signal: handlers?.signal,
+    messages: [
+      {
+        role: "system",
+        content: buildSystemPrompt(config, optimized.contextBlock, ""),
+      },
+      ...toChatTurns(optimized.messages),
+    ],
+  });
+  if (result.text) handlers?.onToken(result.text);
+  handlers?.onDone?.(result.text);
+  return result.text;
 }
 
 export async function streamChat(
@@ -63,7 +71,16 @@ export async function streamChat(
   handlers: StreamHandlers,
   liveContext = "",
 ): Promise<string> {
-  // Prefer quick non-streaming for snappy spoken answers
+  // Prefer smart path when we have a latest user turn
+  const lastUser = [...messages].reverse().find((m) => m.role === "user");
+  if (lastUser?.content) {
+    try {
+      return await smartChat(config, lastUser.content, messages, handlers);
+    } catch {
+      // fall through
+    }
+  }
+
   const full = await quickChat(
     config,
     messages,
@@ -81,57 +98,51 @@ export async function improveDictationPrompt(
   rawSpeech: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  assertKey(config);
+  const provider = getAiProvider();
+  const result = await provider.chat(config, {
+    task: "brain",
+    maxTokens: 500,
+    signal,
+    messages: [
+      { role: "system", content: DICTATION_SYSTEM_PROMPT },
+      {
+        role: "user",
+        content: `Convierte esto en un prompt profesional para Cursor:\n\n${rawSpeech}`,
+      },
+    ],
+  });
+  return result.text;
+}
 
-  const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0.4,
-      messages: [
-        { role: "system", content: DICTATION_SYSTEM_PROMPT },
-        {
-          role: "user",
-          content: `Convierte esto en un prompt profesional para Cursor:\n\n${rawSpeech}`,
-        },
-      ],
-    }),
+/** OCR / read visible UI text from a PNG screenshot (base64, no data: prefix). */
+export async function extractTextFromScreenImage(
+  config: MoriConfig,
+  pngBase64: string,
+  hint = "",
+  signal?: AbortSignal,
+): Promise<string> {
+  const instruction = [
+    "Eres OCR de escritorio macOS. En la imagen hay ventanas (navegador, editor, chats…).",
+    "Extrae TODO el texto visible del contenido principal (títulos, resultados de búsqueda, párrafos, enlaces).",
+    "Ignora: dock, barra de menús, reloj, avatar flotante MORI, ventanas minúsculas.",
+    "NO digas que no hay texto si se ve un navegador o documento con palabras.",
+    "Devuelve SOLO el texto extraído, mismo idioma, con saltos de línea.",
+    "Solo si la imagen está en negro o vacía responde exactamente: (sin texto legible)",
+    hint ? `Pista del usuario: ${hint}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return getAiProvider().vision(config, {
+    pngBase64,
+    instruction,
     signal,
   });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`Dictation LLM error ${res.status}: ${text || res.statusText}`);
-  }
-
-  const json = await res.json();
-  return (json.choices?.[0]?.message?.content || "").trim();
 }
 
 export async function createEmbedding(
   config: MoriConfig,
   input: string,
 ): Promise<number[]> {
-  assertKey(config);
-  const res = await fetch(`${config.baseUrl.replace(/\/$/, "")}/embeddings`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: "text-embedding-3-small",
-      input,
-    }),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`Embedding error ${res.status}: ${text || res.statusText}`);
-  }
-  const json = await res.json();
-  return json.data?.[0]?.embedding || [];
+  return getAiProvider().embed(config, input);
 }

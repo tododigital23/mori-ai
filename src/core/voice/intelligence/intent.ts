@@ -1,5 +1,5 @@
 import type { MoriConfig } from "../../types";
-import { nameAliases } from "../../commands/voiceCommands";
+import { mentionsAssistantName } from "../../commands/voiceCommands";
 
 export type ConversationIntent =
   | "cancel"
@@ -20,10 +20,6 @@ function normalize(text: string) {
     .replace(/[.,!?;:¡¿]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function escapeRegExp(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** Natural cancel / hold / continue — no rigid command syntax. */
@@ -53,9 +49,11 @@ export function detectConversationIntent(text: string): ConversationIntent {
     return "cancel";
   }
 
+  // “escribe espera” / “abre …” / “dime el tiempo” are NOT hold
   if (
     /\b(espera|esperate|un momento|un segundo|hold on|para un momento|aguarda)\b/.test(t) &&
-    t.split(/\s+/).length <= 6
+    t.split(/\s+/).length <= 6 &&
+    !/\b(escribe|escribir|abre|abrir|dime|di|clima|tiempo|pega|manda|busca)\b/.test(t)
   ) {
     return "hold";
   }
@@ -76,8 +74,8 @@ export function detectConversationIntent(text: string): ConversationIntent {
 }
 
 /**
- * Heuristic: is the user talking TO the assistant vs someone else in the room?
- * When active + continuous, accept clear tasks; require name for very short / vague chatter.
+ * Strict wake: only the configured name addresses her.
+ * Exception: mid-confirm (sí/no) after she already asked.
  */
 export function isAddressedToAssistant(
   text: string,
@@ -85,36 +83,5 @@ export function isAddressedToAssistant(
   opts: { assistantActive: boolean; pendingConfirm: boolean },
 ): boolean {
   if (opts.pendingConfirm) return true;
-  if (!opts.assistantActive) {
-    // Wake path handled elsewhere; only name / activate words matter
-    return false;
-  }
-
-  const t = normalize(text);
-  const aliases = nameAliases(config);
-  const aliasRe = aliases.map(escapeRegExp).join("|");
-  if (new RegExp(`\\b(?:${aliasRe})\\b`, "i").test(t)) return true;
-
-  // Clear task verbs → addressed
-  if (
-    /\b(abre|abrir|activa|trae|lanza|muestra|dime|cuanto|que tiempo|clima|hora|fecha|escribe|dicta|muev|olvid[ae]|recuerd|busca|hazme|crea|monta|configura|sube|baja|ponte)\b/.test(
-      t,
-    )
-  ) {
-    return true;
-  }
-
-  // Questions usually for the assistant when she's active
-  if (/[?]/.test(text) || /\b(que|como|cuando|donde|quien|por que|puedes|me puedes)\b/.test(t)) {
-    return true;
-  }
-
-  // Short filler / side talk without task → ignore
-  const words = t.split(/\s+/).filter(Boolean);
-  if (words.length <= 2 && !/\b(si|no|vale|ok|continúa|continua|sigue|espera|para)\b/.test(t)) {
-    return false;
-  }
-
-  // Longer utterances while active → treat as conversation
-  return words.length >= 3;
+  return mentionsAssistantName(text, config);
 }

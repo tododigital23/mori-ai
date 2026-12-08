@@ -10,10 +10,25 @@ export type AvatarState =
 
 export type OverlayMode = "floating" | "corner" | "window" | "secondary";
 
+/** Visual look of the floating companion (independent of AvatarState emotion). */
+export type AvatarStyle = "girl" | "boy" | "emoji" | "orb" | "robot" | "custom";
+
 export type ChatRole = "user" | "assistant" | "system";
 
 /** local/file = sin API de voz (edge-tts / say). openai / elevenlabs opcionales. */
 export type TtsProvider = "local" | "file" | "openai" | "elevenlabs";
+
+/**
+ * pipeline = VAD → STT → GPT-5.5 → TTS (actual).
+ * realtime = OpenAI Realtime speech-to-speech (baja latencia).
+ */
+export type VoiceMode = "pipeline" | "realtime";
+
+/**
+ * cloud = OpenAI STT/LLM (optional).
+ * local = in-app macOS dictation + Ollama/Xiaozhi LLM + local TTS (privacy / Troko).
+ */
+export type VoiceBackend = "cloud" | "local";
 
 export interface ChatMessage {
   id: string;
@@ -29,7 +44,10 @@ export interface MoriConfig {
   assistantName: string;
   apiKey: string;
   baseUrl: string;
+  /** Primary brain model (default gpt-5.5). */
   model: string;
+  /** Voice conversation transport. */
+  voiceMode: VoiceMode;
   voice: "alloy" | "echo" | "fable" | "onyx" | "nova" | "shimmer";
   ttsProvider: TtsProvider;
   /** edge-tts voice id, e.g. es-ES-ElviraNeural */
@@ -40,6 +58,12 @@ export interface MoriConfig {
   elevenLabsVoiceId: string;
   customVoiceName: string;
   overlayMode: OverlayMode;
+  /** Face / companion visual style. */
+  avatarStyle: AvatarStyle;
+  /** Main emoji when avatarStyle = "emoji" (state can still swap briefly). */
+  avatarEmoji: string;
+  /** Absolute path under ~/.mori/avatars when avatarStyle = "custom". */
+  avatarImagePath: string;
   autoListen: boolean;
   speakReplies: boolean;
   dictationHotkey: string;
@@ -50,6 +74,8 @@ export interface MoriConfig {
   city: string;
   /** Prefer GPS for weather / “dónde estoy” when walking. */
   useLiveLocation: boolean;
+  /** Spoken replies language (voice + weather/time facts). */
+  replyLanguage: "en" | "es";
   onboardingComplete: boolean;
   continuousListen?: boolean;
   /**
@@ -63,6 +89,19 @@ export interface MoriConfig {
   voiceConfirmThreshold: number;
   /** Use a short LLM pass to repair technical names after Whisper. */
   voiceLlmPolish: boolean;
+  /**
+   * When false (default), free-form chat is not sent to the cloud.
+   * Day commands, facts, and local TTS still work. Opt-in for Troko privacy posture.
+   */
+  allowCloudChat: boolean;
+  /** cloud = OpenAI pipeline; local = dictado Mac + Ollama/Xiaozhi inside MORI */
+  voiceBackend: VoiceBackend;
+  /** Ollama or OpenAI-compatible local LLM base, e.g. http://127.0.0.1:11434 */
+  localLlmUrl: string;
+  /** Model id for local LLM (Ollama tag) */
+  localLlmModel: string;
+  /** Optional OpenAI-compatible STT URL (FunASR/Xiaozhi proxy). Empty = system dictation */
+  localSttUrl: string;
 }
 
 export const DEFAULT_CONFIG: MoriConfig = {
@@ -70,7 +109,9 @@ export const DEFAULT_CONFIG: MoriConfig = {
   assistantName: "Mori",
   apiKey: "",
   baseUrl: "https://api.openai.com/v1",
-  model: "gpt-4o-mini",
+  model: "gpt-5.5",
+  /** Pipeline is the reliable default; Realtime is opt-in until stable on macOS. */
+  voiceMode: "pipeline",
   voice: "nova",
   ttsProvider: "local",
   localTtsVoice: "es-ES-XimenaNeural",
@@ -79,6 +120,9 @@ export const DEFAULT_CONFIG: MoriConfig = {
   elevenLabsVoiceId: "",
   customVoiceName: "Noelia",
   overlayMode: "floating",
+  avatarStyle: "girl",
+  avatarEmoji: "👩",
+  avatarImagePath: "",
   autoListen: true,
   speakReplies: true,
   dictationHotkey: "CommandOrControl+Shift+D",
@@ -87,6 +131,7 @@ export const DEFAULT_CONFIG: MoriConfig = {
   projectPath: "",
   city: "",
   useLiveLocation: true,
+  replyLanguage: "es",
   onboardingComplete: false,
   voiceDictionary: [
     "Web-Adapte",
@@ -104,9 +149,16 @@ export const DEFAULT_CONFIG: MoriConfig = {
     "Bootstrap",
     "SaaS",
   ],
-  voiceConfirmThreshold: 0.9,
+  voiceConfirmThreshold: 0.82,
   /** Off by default — dictionary correction is instant; LLM polish adds latency. */
   voiceLlmPolish: false,
+  /** Off by default — no silent cloud chat (Troko privacy). */
+  allowCloudChat: false,
+  /** Default local — Xiaozhi-style stack inside MORI */
+  voiceBackend: "local",
+  localLlmUrl: "http://127.0.0.1:11434",
+  localLlmModel: "llama3.2",
+  localSttUrl: "",
 };
 
 export interface MemoryItem {

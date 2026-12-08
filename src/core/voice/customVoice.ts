@@ -82,14 +82,67 @@ export async function synthesizeElevenLabs(
   return res.arrayBuffer();
 }
 
+/**
+ * True when text coaches how to wake the assistant (must never be spoken).
+ * Catches “di Noe activa”, “noe activate”, “Pulsa Activar…”, etc.
+ */
+export function containsWakeCoaching(text: string): boolean {
+  const t = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  if (!t.trim()) return false;
+
+  if (
+    /\b(para despertarme|cuando me necesites|boton activar|pulsa activar|press activar|hit activar)\b/.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+
+  // Instruct verb → wake/activate phrase (same sentence / short span)
+  if (
+    /\b(di|diga|digas|dime|decir|dices|say|tell|pulsa|presiona|pressa|press|click|clic|toca|usa)\b[\s\S]{0,48}\b(activ(?:a|ar|ate|e)|despiert\w*|wake(?:\s*up)?)\b/.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+
+  // Quoted / bare wake formula: “Noe activa”, 'activate', noe activate
+  if (
+    /["'«»]\s*[\w.-]{0,24}\s*(activ(?:a|ar|ate)|despiert\w*|wake(?:\s*up)?)\s*["'«»]/.test(
+      t,
+    ) ||
+    /\b[\w.-]{2,24}\s+activate\b/.test(t) ||
+    /\b(?:di|diga|dime|say)\s+[\w.-]{2,24}\s+activ(?:a|ar|ate)\b/.test(t)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/** Drop sentences that coach Activar / wake words; keep the rest. */
+export function stripWakeCoaching(text: string): string {
+  if (!text.trim()) return text;
+  const parts = text.split(/(?<=[.!?…])\s+|\n+/);
+  const kept = parts.filter((p) => p.trim() && !containsWakeCoaching(p));
+  const joined = kept.join(" ").replace(/\s+/g, " ").trim();
+  // If every sentence was coaching, stay silent
+  if (!joined && containsWakeCoaching(text)) return "";
+  // Whole blob still coaching (no sentence breaks)
+  if (joined && containsWakeCoaching(joined)) return "";
+  return joined;
+}
+
 /** Strip markdown / noise so spoken replies sound natural. */
 export function toSpokenText(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[*_#~>|-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 1200);
+  return stripWakeCoaching(
+    text
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[*_#~>|-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ).slice(0, 1200);
 }

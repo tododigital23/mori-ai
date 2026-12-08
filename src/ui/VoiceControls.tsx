@@ -45,7 +45,7 @@ export function VoiceControls({
           ? listening
             ? `${assistantName} activa · te escucha`
             : `${assistantName} activa`
-          : `${assistantName} DESACTIVADA · di “${assistantName} activate”`}
+          : `${assistantName} dormida · mic OFF`}
       </div>
       <div
         className="rounded-lg px-2 py-1.5 text-center text-[10px]"

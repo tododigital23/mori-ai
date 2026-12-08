@@ -6,6 +6,13 @@ export type LiveLocation = {
   at: number;
 };
 
+export type LocationRequestResult = {
+  ok: boolean;
+  location: LiveLocation | null;
+  /** Short Spanish reason when ok=false */
+  error?: string;
+};
+
 let cache: LiveLocation | null = null;
 
 /** Reverse-geocode (OpenStreetMap Nominatim → fallback coords label). */
@@ -54,7 +61,7 @@ export async function getLiveLocation(
     const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
       navigator.geolocation.getCurrentPosition(resolve, reject, {
         enableHighAccuracy: true,
-        timeout: 8000,
+        timeout: 12000,
         maximumAge: force ? 0 : 120_000,
       });
     });
@@ -71,6 +78,49 @@ export async function getLiveLocation(
     return cache;
   } catch {
     return cache; // last known if any
+  }
+}
+
+/** Force a permission prompt + fresh fix. Used by the Settings button. */
+export async function requestLocationAccess(): Promise<LocationRequestResult> {
+  if (!navigator.geolocation) {
+    return {
+      ok: false,
+      location: null,
+      error: "Este Mac/WebView no tiene GPS disponible.",
+    };
+  }
+  clearLocationCache();
+  try {
+    const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, {
+        enableHighAccuracy: true,
+        timeout: 15000,
+        maximumAge: 0,
+      });
+    });
+    const lat = pos.coords.latitude;
+    const lon = pos.coords.longitude;
+    const label = await reverseGeocode(lat, lon);
+    cache = {
+      lat,
+      lon,
+      accuracy: pos.coords.accuracy,
+      label,
+      at: Date.now(),
+    };
+    return { ok: true, location: cache };
+  } catch (err) {
+    const code = Number((err as { code?: number })?.code || 0);
+    const error =
+      code === 1
+        ? "Permiso denegado. En Privacidad → Ubicación, activa MORI AI."
+        : code === 2
+          ? "No pude obtener la señal GPS. Prueba cerca de una ventana."
+          : code === 3
+            ? "Tardó demasiado. Vuelve a pulsar Activar ubicación."
+            : "No pude leer la ubicación. Revisa Privacidad → Ubicación.";
+    return { ok: false, location: cache, error };
   }
 }
 

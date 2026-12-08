@@ -1,7 +1,12 @@
+pub mod applescript;
+pub mod avatar;
 pub mod config;
 pub mod db;
 pub mod desktop;
+pub mod local_voice;
 pub mod overlay;
+pub mod screen;
 pub mod system;
+pub mod tidy;
 pub mod typing;
 pub mod voice;
