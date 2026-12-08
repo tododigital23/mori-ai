@@ -175,10 +175,12 @@ export class OpenAiProvider implements AiProvider {
 
   async transcribe(config: MoriConfig, req: TranscribeRequest): Promise<string> {
     assertKey(config);
+    // Prefer modern transcribe models (better Spanish) before classic Whisper
     const attempts = [
       resolveModelForTask("stt").id,
-      "whisper-1",
       "gpt-4o-transcribe",
+      "gpt-4o-mini-transcribe",
+      "whisper-1",
     ];
     const ext = req.mime.includes("mp4")
       ? "mp4"

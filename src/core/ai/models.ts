@@ -105,7 +105,7 @@ export const DEFAULT_MODELS_BY_TASK: Record<AiTask, string> = {
   brain: PRIMARY_BRAIN_MODEL,
   brain_fast: PRIMARY_BRAIN_MODEL,
   vision: PRIMARY_BRAIN_MODEL, // gpt-5.5 accepts image input
-  stt: "gpt-4o-mini-transcribe",
+  stt: "gpt-4o-transcribe",
   tts: "tts-1",
   realtime: "gpt-realtime-2.1",
   embed: "text-embedding-3-small",

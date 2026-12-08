@@ -4,14 +4,14 @@ const GARBAGE = [
   /^(amen|amén|subtitles?|subt[ií]tulos?)\.?$/i,
   /^(music|m[uú]sica|\(music\)|\[music\])\.?$/i,
   /^(applause|aplausos)\.?$/i,
-  /^(you|the|a|el|la|un|una|um+|uh+|eh+|ah+|mm+)\.?$/i,
-  /^(bye|adios|adiós|ok|okay|vale)\.?$/i,
+  // Keep short commands (ok/vale/sí/activa) — only drop filler sounds
+  /^(you|the|a|el|la|un|una|um+|uh+|eh+|ah+|mm+|hmm+)\.?$/i,
   /^[\s.·•…♪♫\-–—]+$/,
   /^(null|undefined|none)\.?$/i,
   /suscri[bp]/i,
   /www\.|http|\.com\b/i,
   /^[\d\s:]+$/,
-  /^(hola hola|test|prueba)\.?$/i,
+  /^(hola hola|test test|prueba prueba)\.?$/i,
   /^(.{1,12})\1+$/i, // repeated short chunk
 ];
 

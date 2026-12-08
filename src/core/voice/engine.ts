@@ -32,7 +32,10 @@ export type VoiceListener = {
 export class VoiceEngine {
   private stream: MediaStream | null = null;
   private mediaRecorder: MediaRecorder | null = null;
-  private chunks: BlobPart[] = [];
+  /** Rolling audio while always-on (preroll so we don't clip the first word). */
+  private ringChunks: BlobPart[] = [];
+  /** Chunks for the current utterance (includes preroll). */
+  private utterChunks: BlobPart[] = [];
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private vadRaf = 0;
@@ -60,8 +63,12 @@ export class VoiceEngine {
   /** When mic was muted — used to unstick if UI/TTS never resumes. */
   private ignoreSince = 0;
   private unstickTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Smoothed ambient noise — VAD adapts so soft speech still triggers. */
-  private noiseFloor = 0.006;
+  /** Smoothed ambient noise — VAD adapts above room floor, not to every hush. */
+  private noiseFloor = 0.008;
+  private readonly RING_SLICES = 6; // ~600ms preroll at 100ms/slice
+  private readonly SLICE_MS = 100;
+  /** Keep appending recorder slices briefly after VAD ends (last syllable). */
+  private captureUntil = 0;
   /**
    * Avatar/icon mode: mic+TTS run in the overlay webview (always visible).
    * Main parks invisible and only handles commands — otherwise macOS suspends the mic.
@@ -552,14 +559,15 @@ export class VoiceEngine {
         this.lastTick = performance.now();
         this.loopVad();
       }
+      this.ensureContinuousRecorder();
       return;
     }
 
-    // noiseSuppression OFF: on Mac it often kills soft speech before VAD sees it
+    // AGC on, light noise suppression — clearer speech for Whisper without killing soft voice
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
-        noiseSuppression: false,
+        noiseSuppression: true,
         autoGainControl: true,
         channelCount: 1,
       },
@@ -574,10 +582,50 @@ export class VoiceEngine {
     this.audioCtx = new AudioContext();
     const source = this.audioCtx.createMediaStreamSource(this.stream);
     this.analyser = this.audioCtx.createAnalyser();
-    this.analyser.fftSize = 1024;
+    this.analyser.fftSize = 2048;
+    this.analyser.smoothingTimeConstant = 0.35;
     source.connect(this.analyser);
     this.lastTick = performance.now();
+    this.ensureContinuousRecorder();
     this.loopVad();
+  }
+
+  /** Always-on recorder with ring buffer — utterance gets ~600ms preroll. */
+  private ensureContinuousRecorder() {
+    if (!this.stream) return;
+    if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") return;
+
+    try {
+      this.mediaRecorder = new MediaRecorder(this.stream, {
+        mimeType: this.mime,
+        audioBitsPerSecond: 160000,
+      });
+    } catch {
+      try {
+        this.mediaRecorder = new MediaRecorder(this.stream, { mimeType: this.mime });
+      } catch {
+        this.mediaRecorder = new MediaRecorder(this.stream);
+      }
+    }
+
+    this.ringChunks = [];
+    this.utterChunks = [];
+    this.mediaRecorder.ondataavailable = (e) => {
+      if (!e.data || e.data.size <= 0) return;
+      this.ringChunks.push(e.data);
+      while (this.ringChunks.length > this.RING_SLICES) this.ringChunks.shift();
+      if (this.inUtterance || performance.now() < this.captureUntil) {
+        this.utterChunks.push(e.data);
+      }
+    };
+    this.mediaRecorder.onerror = () => {
+      this.mediaRecorder = null;
+    };
+    try {
+      this.mediaRecorder.start(this.SLICE_MS);
+    } catch {
+      this.mediaRecorder = null;
+    }
   }
 
   private loopVad() {
@@ -589,7 +637,7 @@ export class VoiceEngine {
 
     const data = new Uint8Array(this.analyser.fftSize);
     const now = performance.now();
-    const dt = Math.min(100, now - this.lastTick);
+    const dt = Math.min(80, now - this.lastTick);
     this.lastTick = now;
 
     this.analyser.getByteTimeDomainData(data);
@@ -599,27 +647,28 @@ export class VoiceEngine {
       sum += v * v;
     }
     const rms = Math.sqrt(sum / data.length);
-    // Idle mouth stays almost closed — before, max(0.04) looked like "always talking"
     this.listeners.onAmplitude?.(
       this.inUtterance || this.speaking
         ? Math.min(1, rms * 8)
         : Math.min(1, rms * 5),
     );
 
-    // Soft-speech friendly: adapt threshold to room noise (was fixed 0.026 = too loud)
+    // Adapt to room, but don't chase every quiet hush (that made VAD “loca”)
     if (!this.inUtterance && !this.speaking && !this.processing) {
-      this.noiseFloor = this.noiseFloor * 0.96 + rms * 0.04;
-      this.noiseFloor = Math.min(0.02, Math.max(0.002, this.noiseFloor));
+      this.noiseFloor = this.noiseFloor * 0.97 + rms * 0.03;
+      this.noiseFloor = Math.min(0.014, Math.max(0.004, this.noiseFloor));
     }
-    const SPEECH_THRESHOLD = Math.min(
-      0.018,
-      Math.max(0.007, this.noiseFloor * 2.4 + 0.003),
+    // Start only on clear speech; stay open longer so Spanish phrases aren't chopped
+    const SPEECH_ON = Math.min(
+      0.028,
+      Math.max(0.012, this.noiseFloor * 2.6 + 0.006),
     );
-    const START_HOLD_MS = 55;
-    const SILENCE_END_MS = 700;
-    const MIN_SPEECH_MS = 140;
-    const MAX_UTTERANCE_MS = 18_000;
-    const MIN_PEAK = Math.max(0.008, SPEECH_THRESHOLD * 0.85);
+    const SPEECH_OFF = SPEECH_ON * 0.55; // hysteresis — soft word endings still count
+    const START_HOLD_MS = 150;
+    const SILENCE_END_MS = 1100;
+    const MIN_SPEECH_MS = 280;
+    const MAX_UTTERANCE_MS = 20_000;
+    const MIN_PEAK = Math.max(0.014, SPEECH_ON * 0.9);
     const cooling = now < this.cooldownUntil;
 
     if (
@@ -629,7 +678,8 @@ export class VoiceEngine {
       !this.processing &&
       !cooling
     ) {
-      if (rms >= SPEECH_THRESHOLD) {
+      const loud = rms >= (this.inUtterance ? SPEECH_OFF : SPEECH_ON);
+      if (loud) {
         this.speechMs += dt;
         this.silenceMs = 0;
         if (this.inUtterance) {
@@ -651,7 +701,7 @@ export class VoiceEngine {
           this.stopUtterance(true);
         }
       } else {
-        this.speechMs = Math.max(0, this.speechMs - dt);
+        this.speechMs = Math.max(0, this.speechMs - dt * 1.4);
         this.silenceMs = 0;
       }
     }
@@ -659,105 +709,95 @@ export class VoiceEngine {
     // Do NOT barge-in on mic energy while TTS plays — speaker echo was cutting her off.
 
     this.vadRaf = 1;
-    this.vadTimer = setTimeout(() => this.loopVad(), 33);
+    this.vadTimer = setTimeout(() => this.loopVad(), 25);
   }
 
   private startUtterance() {
     if (!this.stream || this.inUtterance) return;
-    this.chunks = [];
+    this.ensureContinuousRecorder();
+    // Keep ~600ms before the VAD trigger so “Mori / activa / anota” isn't clipped
+    this.utterChunks = this.ringChunks.slice(-this.RING_SLICES);
     this.inUtterance = true;
     this.silenceMs = 0;
-    this.peakRms = 0;
     this.utteranceStartedAt = performance.now();
-
-    try {
-      this.mediaRecorder = new MediaRecorder(this.stream, {
-        mimeType: this.mime,
-        audioBitsPerSecond: 128000,
-      });
-    } catch {
-      try {
-        this.mediaRecorder = new MediaRecorder(this.stream, { mimeType: this.mime });
-      } catch {
-        this.mediaRecorder = new MediaRecorder(this.stream);
-      }
-    }
-
-    this.mediaRecorder.ondataavailable = (e) => {
-      if (e.data.size > 0) this.chunks.push(e.data);
-    };
-    this.mediaRecorder.start(100);
     this.listeners.onListeningChange?.(true);
   }
 
   private stopUtterance(transcribe: boolean) {
-    if (!this.inUtterance || !this.mediaRecorder) {
+    if (!this.inUtterance) {
       this.inUtterance = false;
       return;
     }
 
-    const recorder = this.mediaRecorder;
     const peak = this.peakRms;
     const speechMs = this.speechMs;
     this.inUtterance = false;
     this.speechMs = 0;
     this.silenceMs = 0;
+    // Keep capturing one more slice so the last syllable isn't dropped
+    this.captureUntil = performance.now() + this.SLICE_MS + 80;
 
-    recorder.onstop = async () => {
-      const type = recorder.mimeType || this.mime;
-      const blob = new Blob(this.chunks, { type });
-      this.chunks = [];
-      this.mediaRecorder = null;
+    const type = this.mediaRecorder?.mimeType || this.mime;
+    window.setTimeout(() => {
+      void this.finishUtterance(transcribe, peak, speechMs, type);
+    }, this.SLICE_MS + 100);
+  }
 
-      const tooSmall = blob.size < 280;
-      const tooQuiet = peak > 0 && peak < 0.004;
-      const tooShort = speechMs < 55;
-      if (!this.config) {
-        this.listeners.onError?.(
-          new Error("Mic activo pero sin config/API — reinicia MORI AI"),
-        );
-        this.ignoreInput = false;
-        this.processing = false;
+  private async finishUtterance(
+    transcribe: boolean,
+    peak: number,
+    speechMs: number,
+    type: string,
+  ) {
+    const all = this.utterChunks.slice();
+    this.utterChunks = [];
+    this.captureUntil = 0;
+    const blob = new Blob(all, { type });
+
+    const tooSmall = blob.size < 600;
+    const tooQuiet = peak > 0 && peak < 0.01;
+    const tooShort = speechMs < 120;
+    if (!this.config) {
+      this.listeners.onError?.(
+        new Error("Mic activo pero sin config/API — reinicia MORI AI"),
+      );
+      this.ignoreInput = false;
+      this.processing = false;
+      this.resumeListening();
+      return;
+    }
+    if (!transcribe || tooSmall || tooQuiet || tooShort) {
+      this.ignoreInput = false;
+      this.processing = false;
+      this.resumeListening();
+      return;
+    }
+
+    this.processing = true;
+    this.ignoreInput = true;
+    this.ignoreSince = performance.now();
+    try {
+      const text = await this.transcribe(this.config, blob, type);
+      const cleaned = cleanTranscript(text);
+      if (cleaned) {
+        this.handling = true;
+        this.ignoreInput = true;
+        this.ignoreSince = performance.now();
+        this.cooldownUntil = performance.now() + 280;
+        this.listeners.onTranscript?.(cleaned);
+        if (this.unstickTimer) clearTimeout(this.unstickTimer);
+        this.unstickTimer = setTimeout(() => {
+          if (this.ignoreInput && !this.speaking) this.unstick();
+        }, 16_000);
+      } else {
         this.resumeListening();
-        return;
       }
-      if (!transcribe || tooSmall || tooQuiet || tooShort) {
-        this.ignoreInput = false;
-        this.processing = false;
-        this.resumeListening();
-        return;
-      }
-
-      this.processing = true;
-      this.ignoreInput = true;
-      this.ignoreSince = performance.now();
-      try {
-        const text = await this.transcribe(this.config, blob, type);
-        const cleaned = cleanTranscript(text);
-        if (cleaned) {
-          this.handling = true;
-          this.ignoreInput = true;
-          this.ignoreSince = performance.now();
-          this.cooldownUntil = performance.now() + 200;
-          this.listeners.onTranscript?.(cleaned);
-          // If handler never resumes after the command, unstick mic
-          if (this.unstickTimer) clearTimeout(this.unstickTimer);
-          this.unstickTimer = setTimeout(() => {
-            if (this.ignoreInput && !this.speaking) this.unstick();
-          }, 16_000);
-        } else {
-          // Heard audio but STT empty / filtered — keep listening
-          this.resumeListening();
-        }
-      } catch (err) {
-        this.listeners.onError?.(err as Error);
-        this.resumeListening();
-      } finally {
-        this.processing = false;
-      }
-    };
-
-    if (recorder.state !== "inactive") recorder.stop();
+    } catch (err) {
+      this.listeners.onError?.(err as Error);
+      this.resumeListening();
+    } finally {
+      this.processing = false;
+    }
   }
 
   private cleanupStream() {
@@ -767,6 +807,9 @@ export class VoiceEngine {
       this.vadTimer = null;
     }
     this.vadRaf = 0;
+    this.inUtterance = false;
+    this.ringChunks = [];
+    this.utterChunks = [];
     if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
       try {
         this.mediaRecorder.stop();
@@ -790,7 +833,7 @@ export class VoiceEngine {
     if (!config.apiKey) throw new Error("API key requerida para escucharte (STT)");
 
     const { getAiProvider } = await import("../ai/provider");
-    const name = config.assistantName || "Noe";
+    const name = config.assistantName || "Mori";
     const lexicon = buildLexicon(config);
     const vocab = lexiconPromptHint(lexicon);
     return getAiProvider().transcribe(config, {
@@ -798,9 +841,10 @@ export class VoiceEngine {
       mime,
       language: "es",
       prompt:
-        `Transcribe en español lo que se dice (comandos en español). Conversación con ${name}. ${vocab} ` +
-        `Si hay silencio o ruido, deja el texto vacío. NO inventes frases, gracias ni subtítulos. ` +
-        `Mantén nombres propios exactos.`,
+        `Transcripción literal en español de España (castellano). Asistente: ${name}. ${vocab} ` +
+        `Comandos típicos: activa, desactiva, anota una tarea, enfoque, ordena el escritorio, ` +
+        `abre Telegram, escribe en Notas, temporizador, resumen. ` +
+        `Si solo hay ruido o silencio, responde vacío. No inventes “gracias”, subtítulos ni inglés.`,
     });
   }
 }
