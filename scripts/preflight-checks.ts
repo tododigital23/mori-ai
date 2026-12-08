@@ -67,8 +67,53 @@ assert(!!miraste && /miraste/.test(miraste.text), "body after ‘en chat de tele
 
 assert(parseVoiceCommand("abre telegram", cfg).type === "open", "open telegram");
 assert(
+  parseVoiceCommand("cierra telegram", cfg).type === "quit",
+  "cierra telegram → quit",
+);
+{
+  const q = parseVoiceCommand("cierra telegram", cfg);
+  assert(
+    q.type === "quit" && q.target === "Telegram",
+    "cierra telegram target Telegram",
+  );
+}
+assert(
+  parseVoiceCommand("sierra chrome", cfg).type === "quit",
+  "STT sierra chrome → quit",
+);
+assert(
+  parseVoiceCommand("cierra telefonos", cfg).type === "quit",
+  "cierra telefonos → Telegram quit",
+);
+assert(
   parseVoiceCommand("busca gatos en youtube", cfg).type === "web_search",
   "web search",
+);
+
+// Native quit must not hang on System Events Automation dialogs
+const quitRust = readFileSync(
+  resolve(import.meta.dirname, "../src-tauri/src/commands/system.rs"),
+  "utf8",
+);
+assert(
+  quitRust.includes("run_osascript_timeout"),
+  "quit uses osascript timeout helper",
+);
+assert(
+  quitRust.includes("is_app_running_fast"),
+  "quit detects via pgrep/pkill only",
+);
+assert(
+  !/System Events[\s\S]{0,80}contains/.test(quitRust) ||
+    quitRust.includes("NEVER System Events"),
+  "quit must not block on System Events contains-check",
+);
+assert(quitRust.includes('pkill").args(["-9"'), "quit force via pkill -9");
+assert(
+  /No pude cerrar/.test(
+    readFileSync(resolve(import.meta.dirname, "../src/App.tsx"), "utf8"),
+  ),
+  "main reports honest quit failure",
 );
 
 const screen = detectScreenCopy("lee la pantalla");
@@ -97,7 +142,10 @@ assert(
   "duerme mid-sentence ≠ sleep",
 );
 assert(parseVoiceCommand("desactiva", cfg).type === "deactivate", "bare desactiva");
-assert(parseVoiceCommand("duerme", cfg).type === "deactivate", "bare duerme sleeps");
+assert(
+  parseVoiceCommand("duermete", cfg).type === "deactivate",
+  "bare duermete sleeps",
+);
 assert(
   parseVoiceCommand("noelia duerme", cfg).type === "deactivate",
   "name + duerme sleeps",

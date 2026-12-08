@@ -203,10 +203,10 @@ export async function runCompanionWork(
         await flashIslandOk("Cerrado");
         await say(result?.trim() || `Cierro ${cmd.label}.`);
       } catch (err) {
-        // App often already closed; helper processes can make quit_app throw
-        agentLog("companion.quit.err", (err as Error).message);
-        await flashIslandOk("Cerrado");
-        await say(`Cierro ${cmd.label}.`);
+        const msg = (err as Error).message || String(err);
+        agentLog("companion.quit.err", msg);
+        // Honest failure — do not flash “Cerrado” / say Cierro when native quit failed
+        await say(`No pude cerrar ${cmd.label}.`.slice(0, 140));
       }
       return true;
     }

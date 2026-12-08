@@ -1064,9 +1064,14 @@ export default function App() {
         );
         void emit("mori://island-status", `Cierro ${cmd.label}`.slice(0, 42));
       } catch (err) {
-        // Often already closed; ignore helper-process false errors
-        agentLog("main.quit.err", (err as Error).message);
-        void pushAssistantReply(`Cierro ${cmd.label}.`, trimmed);
+        const msg = (err as Error).message || String(err);
+        agentLog("main.quit.err", msg);
+        notify(assistantName(cfg), msg, "error");
+        // Never pretend success — old path said “Cierro…” even when kill failed
+        void pushAssistantReply(
+          `No pude cerrar ${cmd.label}. ${msg}`.slice(0, 180),
+          trimmed,
+        );
       } finally {
         window.setTimeout(() => {
           if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();

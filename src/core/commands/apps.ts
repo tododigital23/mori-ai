@@ -102,7 +102,7 @@ const CONTROL_VERB =
   /\b(abre|abrir|abrete|abrelo|abreme|habre|hable|apre|open|trae|traer|traeme|activa(?:r)?|activame|muestra|mostrar|muestrame|lanza|lanzar|enciende|pon(?:me)?|ponme|cambia(?:te)?\s+a|ve\s+a|focus|enfoca)\b/;
 
 const CLOSE_VERB =
-  /\b(cierra|cerrar|cierra(?:me|lo|la)?|quita|quitar|cerrame|close|quit|sal(?:te)?\s+de|apaga|sierra|cierda)\b/;
+  /\b(cierra|cerrar|cierrame|cierralo|cierrala|cerrame|quita|quitar|close|quit|sal(?:te)?\s+de|apaga|sierra|cierda|siera)\b/;
 
 function normalizeLocal(text: string) {
   return text
@@ -112,10 +112,10 @@ function normalizeLocal(text: string) {
     .replace(/\p{M}/gu, "")
     .replace(/[.,!?;:¡¿]+/g, " ")
     .replace(/\s+/g, " ")
-    .replace(/\bsierra\b/g, "cierra")
-    // Whisper/macOS STT mangling of “abre …”
+    // Whisper/macOS STT mangling of “abre …” / “cierra …”
     .replace(/\b(habre|hable|apre|abra|habrer|abrir)\b/g, "abre")
-    .replace(/\b(cierda|siera|sierra)\b/g, "cierra")
+    .replace(/\b(cierda|siera|sierra|cierra(?:r)?)\b/g, "cierra")
+    .replace(/\b(cierrame|cerrame)\b/g, "cierra")
     .trim();
 }
 
@@ -157,7 +157,7 @@ export function detectQuitApp(text: string): AppTarget | null {
   }
 
   const generic = lower.match(
-    /(?:cierra|cerrar|quita|quitar|close|quit|sal(?:te)?\s+de)\s+(?:el\s+|la\s+)?(?:app\s+)?(?:de\s+)?([a-z][a-z0-9 ]{1,40})$/,
+    /(?:cierra|cerrar|quita|quitar|close|quit|apaga|sal(?:te)?\s+de)\s+(?:el\s+|la\s+)?(?:app\s+)?(?:de\s+)?([a-z][a-z0-9 ]{1,40})$/,
   );
   if (generic?.[1]) {
     const raw = generic[1]
