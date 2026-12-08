@@ -88,6 +88,15 @@ export function toSpokenText(text: string): string {
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    // Never coach wake phrases out loud (“Di Noe activa…”, “Pulsa Activar…”)
+    .replace(
+      /[^.!?\n]*(?:\bdi\b|\bdice\b|\bdiga\b|\bsay\b|\bpulsa\b|\bpress\b)[^.!?\n]*(?:\bactiv(?:a|ar|ate|e)?\b|\bdespiert\w*|\bwake\b)[^.!?\n]*[.!?]?/gi,
+      " ",
+    )
+    .replace(
+      /[^.!?\n]*(?:para despertarme|cuando me necesites|pulsa activar)[^.!?\n]*[.!?]?/gi,
+      " ",
+    )
     .replace(/[*_#~>|-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()

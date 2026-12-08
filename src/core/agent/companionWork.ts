@@ -73,11 +73,10 @@ export async function runCompanionWork(
   }
   if (cmd.type === "deactivate") {
     try {
-      voiceEngine.pauseListening();
+      // Silent sleep — never coach “di Noe activa / Pulsa Activar”
+      voiceEngine.stopSpeaking();
       await flashIslandOk("Dormida");
       await emit("mori://assistant-active", false);
-      // Speak first (mic still on), then hard-stop — no wake-word listening
-      await say("Vale, me duermo.");
       voiceEngine.sleepFully();
       await emit("mori://mic-stop");
       return true;
@@ -174,7 +173,7 @@ export async function runCompanionWork(
     ) {
       voiceEngine.pauseListening();
       await say(
-        "Chat en la nube está desactivado. Activa voz local (Ollama) o Privacidad → chat nube.",
+        "Chat en la nube está apagado. Pon voz local con Ollama, o permite chat nube en Privacidad.",
       );
       return true;
     }

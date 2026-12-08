@@ -458,10 +458,7 @@ export default function App() {
     if (announce) void voiceEngine.speak(cfg, `Hola, soy ${n}. Dime.`);
   }
 
-  async function sleepAssistant(
-    announce = true,
-    spoken = "Vale, me voy a dormir.",
-  ) {
+  async function sleepAssistant(_announce = false, _spoken = "") {
     const cfg = configRef.current;
     const n = assistantName(cfg);
     setAssistantActive(false);
@@ -471,14 +468,8 @@ export default function App() {
     void emit("mori://avatar-state", "idle");
     void emit("mori://assistant-active", false);
     notify(n, "Durmiendo.", "info");
-    // Speak while still armed, then release mic completely (no wake-word listen)
-    if (announce && cfg.speakReplies !== false && spoken.trim()) {
-      try {
-        await voiceEngine.speak(cfg, spoken);
-      } catch {
-        // ignore
-      }
-    }
+    // Silent on purpose — never say “di Noe activa / Pulsa Activar…”
+    voiceEngine.stopSpeaking();
     voiceEngine.sleepFully();
     void emit("mori://mic-stop");
     void realtimeVoice.stop().catch(() => undefined);
@@ -487,7 +478,7 @@ export default function App() {
   function toggleAssistantActive(force?: boolean) {
     const next = force ?? !activeRef.current;
     if (next) void wakeAssistant(true);
-    else void sleepAssistant(true);
+    else void sleepAssistant(false);
   }
 
   async function persistConfig(next: MoriConfig) {
@@ -816,23 +807,16 @@ export default function App() {
           // ignore
         }
       }
-      const line = "Vale, me duermo.";
       const userMsg: ChatMessage = {
         id: uid(),
         role: "user",
         content: trimmed,
         createdAt: new Date().toISOString(),
       };
-      const assistantMsg: ChatMessage = {
-        id: uid(),
-        role: "assistant",
-        content: line,
-        createdAt: new Date().toISOString(),
-      };
-      setMessages((m) => [...m, userMsg, assistantMsg]);
+      setMessages((m) => [...m, userMsg]);
       void saveMessage(userMsg).catch(() => undefined);
-      void saveMessage(assistantMsg).catch(() => undefined);
-      void sleepAssistant(true, line);
+      // No spoken line — user asked for silence on sleep
+      void sleepAssistant(false);
       return;
     }
 
