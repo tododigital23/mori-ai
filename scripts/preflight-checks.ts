@@ -82,6 +82,21 @@ assert(
   "activate by name",
 );
 
+// Must NOT sleep on casual “apaga/duerme/calla” in a longer sentence
+assert(
+  parseVoiceCommand("apaga el volumen", cfg).type !== "deactivate",
+  "apaga el volumen ≠ sleep assistant",
+);
+assert(
+  parseVoiceCommand("no duerme mucho", cfg).type !== "deactivate",
+  "duerme mid-sentence ≠ sleep",
+);
+assert(parseVoiceCommand("desactiva", cfg).type === "deactivate", "bare desactiva");
+assert(
+  parseVoiceCommand("noelia duerme", cfg).type === "deactivate",
+  "name + duerme sleeps",
+);
+
 assert(cfg.autoListen === true, "autoListen default ON");
 assert(cfg.speakReplies === true, "speakReplies default ON");
 

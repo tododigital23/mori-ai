@@ -77,7 +77,7 @@ export async function runCompanionWork(
       await flashIslandOk("Dormida");
       await emit("mori://assistant-active", false);
       // Speak first (mic still on), then hard-stop — no wake-word listening
-      await say("Me voy a dormir. Pulsa Activar cuando me necesites.");
+      await say("Vale, me duermo.");
       voiceEngine.sleepFully();
       await emit("mori://mic-stop");
       return true;

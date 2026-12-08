@@ -277,10 +277,50 @@ export function detectOpenCommand(text: string): VoiceCommand | null {
   return null;
 }
 
-const DEACTIVATE_WORDS =
-  /\b(desactiva(?:te|r|rme|rte)?|desactivate|desativate|deactivate|apagate|apaga(?:te)?|calla(?:te)?|duerme(?:te)?|standby)\b/;
 const ACTIVATE_WORDS =
   /\b(activa(?:te|r|rme|rte|nos)?|activate|reactiv[ae](?:r|te)?|despierta(?:te)?|wake\s*up)\b/;
+
+/**
+ * Sleep only on clear intent — NOT bare "apaga/duerme/calla" in any sentence
+ * (that was putting her to sleep mid-chat and nagging “Pulsa Activar…”).
+ */
+export function isDeactivateCommand(text: string, config: MoriConfig): boolean {
+  const lower = normalize(text);
+  if (!lower || lower.length > 64) return false;
+  const aliasRe = nameAliases(config).map(escapeRegExp).join("|");
+
+  // Bare sleep verbs (short, whole utterance)
+  if (
+    /^(desactiva(?:te|rme|rte|r)?|desactivate|desativate|deactivate|apagate|callate|duermete|standby|a\s+dormir|vete\s+a\s+dormir|modo\s+sue[nñ]o)$/.test(
+      lower,
+    )
+  ) {
+    return true;
+  }
+
+  if (aliasRe) {
+    // "{name} desactiva/duerme/…"
+    if (
+      new RegExp(
+        `^(?:${aliasRe})\\s+(?:desactiva(?:te|rme|rte|r)?|apagate|callate|duerme(?:te)?|standby|adios|hasta\\s+luego)$`,
+        "i",
+      ).test(lower)
+    ) {
+      return true;
+    }
+    // "desactiva/duerme/adiós {name}"
+    if (
+      new RegExp(
+        `^(?:desactiva(?:te|rme|rte|r)?|apagate|callate|duerme(?:te)?|adios|hasta\\s+luego)\\s+(?:${aliasRe})$`,
+        "i",
+      ).test(lower)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /**
  * Strict wake while sleeping — ignores ambient chat / STT noise.
@@ -330,10 +370,6 @@ export function parseVoiceCommand(text: string, config: MoriConfig): VoiceComman
   const name = normalize(assistantName(config));
   const aliases = nameAliases(config);
   const aliasRe = aliases.map(escapeRegExp).join("|");
-
-  if (DEACTIVATE_WORDS.test(lower)) {
-    return { type: "deactivate" };
-  }
 
   // Location before "activa…" so “activa ubicación” ≠ wake
   const loc = detectLocationCommand(text);
@@ -409,26 +445,37 @@ export function parseVoiceCommand(text: string, config: MoriConfig): VoiceComman
     };
   }
 
+  // After desktop (“duerme el mac”) so sleep-Mac ≠ sleep-assistant
+  if (isDeactivateCommand(lower, config)) {
+    return { type: "deactivate" };
+  }
+
   const openCmd = detectOpenCommand(text);
   if (openCmd) return openCmd;
 
-  // Don't wake on “activa ubicación” (already handled) or app control
-  if (ACTIVATE_WORDS.test(lower) && !/\bubicacion\b/.test(lower)) {
+  // Wake only on short / addressed activate — not “si se activa el modo…”
+  if (
+    isSleepWakeCommand(lower, config) ||
+    (/^(activa(?:te|rme|rte|nos)?|despierta(?:te)?|activate|wake\s*up)$/.test(
+      lower,
+    ) &&
+      !/\bubicacion\b/.test(lower))
+  ) {
+    return { type: "activate" };
+  }
+  if (
+    ACTIVATE_WORDS.test(lower) &&
+    !/\bubicacion\b/.test(lower) &&
+    aliasRe &&
+    new RegExp(`\\b(?:${aliasRe})\\b`, "i").test(lower) &&
+    lower.split(/\s+/).length <= 5
+  ) {
     return { type: "activate" };
   }
 
   // Greeting + name wakes — bare name alone does NOT (avoids STT auto-wake)
   if (new RegExp(`^(?:hola|hey|oye|eh)\\s+(?:${aliasRe})\\s*$`, "i").test(lower)) {
     return { type: "activate" };
-  }
-
-  if (
-    new RegExp(
-      `^(?:adios|hasta luego|duerme(?:te)?|apagate)\\s+(?:${aliasRe})\\s*$`,
-      "i",
-    ).test(lower)
-  ) {
-    return { type: "deactivate" };
   }
 
   const moveDir = detectMoveDirection(text);

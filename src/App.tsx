@@ -470,7 +470,7 @@ export default function App() {
     setAvatarState("idle");
     void emit("mori://avatar-state", "idle");
     void emit("mori://assistant-active", false);
-    notify(n, "Durmiendo. Pulsa Activar para despertarme.", "info");
+    notify(n, "Durmiendo.", "info");
     // Speak while still armed, then release mic completely (no wake-word listen)
     if (announce && cfg.speakReplies !== false && spoken.trim()) {
       try {
@@ -816,7 +816,7 @@ export default function App() {
           // ignore
         }
       }
-      const line = "Me voy a dormir. Pulsa Activar cuando me necesites.";
+      const line = "Vale, me duermo.";
       const userMsg: ChatMessage = {
         id: uid(),
         role: "user",
