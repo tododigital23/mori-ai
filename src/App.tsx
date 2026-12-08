@@ -193,9 +193,12 @@ export default function App() {
         setAvatarState("listening");
         try {
           await emit("mori://island-companion");
+          await emit("mori://assistant-active", true);
           await invoke("set_overlay_mode", { mode: cfg.overlayMode || "floating" });
           await invoke("hide_main_window");
           if (cfg.autoListen !== false) {
+            // Brief delay so overlay listeners are up after park
+            await new Promise((r) => window.setTimeout(r, 400));
             const mode = await startCompanionVoice(configRef.current);
             if (mode === "pipeline" && cfg.voiceMode === "realtime") {
               notify(
@@ -275,9 +278,13 @@ export default function App() {
         if (e.payload) notify("Voz", e.payload, "error");
       }),
       listen("mori://overlay-ready", () => {
-        if (voiceEngine.isRemoteHost() && configRef.current.autoListen !== false) {
-          void voiceEngine.switchToRemoteHost(configRef.current);
-        }
+        // Island booted — always hand mic when companion + autoListen (fixes race
+        // where mic-start fired before overlay listeners existed).
+        if (!activeRef.current || configRef.current.autoListen === false) return;
+        void emit("mori://assistant-active", true);
+        void startCompanionVoice(configRef.current).catch((err) =>
+          notify("Micrófono", (err as Error).message, "error"),
+        );
       }),
       listen<boolean>("mori://assistant-active", (e) => {
         const on = !!e.payload;
@@ -486,9 +493,11 @@ export default function App() {
     configRef.current = next;
     try {
       await emit("mori://island-companion");
+      await emit("mori://assistant-active", true);
       await applyOverlay("floating");
       await invoke("hide_main_window");
       if (next.autoListen !== false) {
+        await new Promise((r) => window.setTimeout(r, 300));
         await startCompanionVoice(next);
       }
       notify(assistantName(next), "Modo avatar. Te escucho desde la isla.", "success");

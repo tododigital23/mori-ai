@@ -153,8 +153,7 @@ export class VoiceEngine {
 
   /** Hand mic to the floating overlay (modo solo icono / pipeline). */
   async switchToRemoteHost(config: MoriConfig) {
-    if (!this.armed) return;
-    const already = this.remoteHost && this.alwaysOn;
+    this.arm();
     this.config = config;
     this.remoteHost = true;
     this.alwaysOn = true;
@@ -165,16 +164,13 @@ export class VoiceEngine {
       await remoteConfigSync(config);
       return;
     }
-    if (already) {
-      // Sync config only — never force-resume (interrupts island think/speak)
-      await remoteConfigSync(config);
-      return;
-    }
+    // Always (re)start overlay mic — config-only sync left avatar deaf after races
     this.speaking = false;
     this.stopUtterance(false);
     this.stopWatchdog();
     this.cleanupStream();
     await remoteMicStart(config);
+    await remoteConfigSync(config);
     this.listeners.onListeningChange?.(true);
   }
 

@@ -329,11 +329,33 @@ export default function OverlayApp() {
       }),
     ];
 
-    void emit("mori://overlay-ready");
     // Ensure clicks work even if a prior park left ignore-cursor on
     void invoke("overlay_accept_clicks").catch(() => undefined);
     // Pin once on boot — do NOT re-pin on a timer (that undoes drag / voice move)
     void invoke("move_overlay", { direction: "island" }).catch(() => undefined);
+
+    // Self-start mic from saved config so avatar listens even if main's mic-start
+    // was emitted before this webview registered listeners.
+    void (async () => {
+      try {
+        const { loadConfig } = await import("../core/config/store");
+        const cfg = await loadConfig();
+        cfgRef.current = applyOverlayConfig(cfg);
+        void emit("mori://overlay-ready");
+        if (
+          assistantActiveRef.current &&
+          !expandedRef.current &&
+          cfg.autoListen !== false
+        ) {
+          voiceEngine.arm();
+          await voiceEngine.startAlwaysOn(cfg);
+          setState("listening");
+        }
+      } catch (err) {
+        void emit("mori://overlay-ready");
+        void emit("mori://voice-error", (err as Error).message);
+      }
+    })();
 
     const keep = window.setInterval(() => {
       if (!assistantActiveRef.current || expandedRef.current) return;
@@ -341,12 +363,15 @@ export default function OverlayApp() {
       if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
         return;
       }
-      if (cfgRef.current && !voiceEngine.isAlwaysOn()) {
+      if (!cfgRef.current) return;
+      if (!voiceEngine.isAlwaysOn()) {
+        voiceEngine.arm();
         void voiceEngine.startAlwaysOn(cfgRef.current).catch(() => undefined);
-      } else if (voiceEngine.isAlwaysOn()) {
+        setState("listening");
+      } else if (!voiceEngine.isSpeaking() && !voiceEngine.isHandling()) {
         voiceEngine.resumeListening();
       }
-    }, 10000);
+    }, 5000);
 
     return () => {
       window.clearInterval(keep);

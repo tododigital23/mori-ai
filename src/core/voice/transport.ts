@@ -56,10 +56,12 @@ export async function startLocalVoice(config: MoriConfig): Promise<"realtime" | 
  * Avatar/icon: overlay hosts voice. Fall back to pipeline if Realtime fails.
  */
 export async function startCompanionVoice(config: MoriConfig): Promise<"realtime" | "pipeline"> {
+  // Keep overlay mic alive: do NOT emit mic-stop here (it sleepFully'd the island
+  // and raced with mic-start → avatar mode went deaf).
+  voiceEngine.arm();
   voiceEngine.stopAlwaysOn();
   await realtimeVoice.stop().catch(() => undefined);
   await emit("mori://realtime-stop");
-  await emit("mori://mic-stop");
 
   if (config.voiceMode === "realtime" && config.apiKey) {
     try {
