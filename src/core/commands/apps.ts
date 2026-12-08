@@ -7,8 +7,8 @@ export type AppTarget = { app: string; label: string };
  * Includes apps installed on this Mac + common Spanish names.
  */
 export const APP_CATALOG: Array<{ match: RegExp; app: string; label: string }> = [
-  // Chat / social
-  { match: /\btelegram\b/, app: "Telegram", label: "Telegram" },
+  // Chat / social (STT often hears “teléfonos / telegraf” for Telegram)
+  { match: /\b(telegram|telegraf|telegra[mn]|telefonos?|telefono)\b/, app: "Telegram", label: "Telegram" },
   { match: /\bwhatsapp\b/, app: "WhatsApp", label: "WhatsApp" },
   { match: /\bsignal\b/, app: "Signal", label: "Signal" },
   { match: /\bdiscord\b/, app: "Discord", label: "Discord" },
@@ -99,10 +99,10 @@ export const APP_CATALOG: Array<{ match: RegExp; app: string; label: string }> =
 ];
 
 const CONTROL_VERB =
-  /\b(abre|abrir|abrete|abrelo|abreme|open|trae|traer|traeme|activa(?:r)?|activame|muestra|mostrar|muestrame|lanza|lanzar|enciende|pon(?:me)?|ponme|cambia(?:te)?\s+a|ve\s+a|focus|enfoca)\b/;
+  /\b(abre|abrir|abrete|abrelo|abreme|habre|hable|apre|open|trae|traer|traeme|activa(?:r)?|activame|muestra|mostrar|muestrame|lanza|lanzar|enciende|pon(?:me)?|ponme|cambia(?:te)?\s+a|ve\s+a|focus|enfoca)\b/;
 
 const CLOSE_VERB =
-  /\b(cierra|cerrar|cierra(?:me|lo|la)?|quita|quitar|cerrame|close|quit|sal(?:te)?\s+de|apaga|sierra)\b/;
+  /\b(cierra|cerrar|cierra(?:me|lo|la)?|quita|quitar|cerrame|close|quit|sal(?:te)?\s+de|apaga|sierra|cierda)\b/;
 
 function normalizeLocal(text: string) {
   return text
@@ -113,6 +113,9 @@ function normalizeLocal(text: string) {
     .replace(/[.,!?;:¡¿]+/g, " ")
     .replace(/\s+/g, " ")
     .replace(/\bsierra\b/g, "cierra")
+    // Whisper/macOS STT mangling of “abre …”
+    .replace(/\b(habre|hable|apre|abra|habrer|abrir)\b/g, "abre")
+    .replace(/\b(cierda|siera|sierra)\b/g, "cierra")
     .trim();
 }
 

@@ -58,6 +58,10 @@ function normalize(text: string) {
     .replace(/\p{M}/gu, "")
     .replace(/[.,!?;:¡¿]+/g, " ")
     .replace(/\s+/g, " ")
+    // STT: “habre/hable teléfonos” → “abre telegram”
+    .replace(/\b(habre|hable|apre|abra)\b/g, "abre")
+    .replace(/\b(telefonos?|telegraf|telegra[mn])\b/g, "telegram")
+    .replace(/\bsierra\b/g, "cierra")
     .trim();
 }
 

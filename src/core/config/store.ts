@@ -68,9 +68,11 @@ function migrate(saved: Partial<MoriConfig> | undefined): MoriConfig {
     merged.allowCloudChat = false;
   }
   if (merged.voiceBackend !== "cloud" && merged.voiceBackend !== "local") {
-    // Prefer local when no API key (Troko / Xiaozhi-style)
+    // Prefer cloud brain when API key exists — Ollama-down was breaking avatar
     merged.voiceBackend = merged.apiKey ? "cloud" : "local";
   }
+  // Heal stuck “local” with API key but no working Ollama: keep hybrid via syncAiProvider
+  // (do not force-rewrite user’s choice; Hybrid handles fallback).
   if (!merged.localLlmUrl) merged.localLlmUrl = DEFAULT_CONFIG.localLlmUrl;
   if (!merged.localLlmModel) merged.localLlmModel = DEFAULT_CONFIG.localLlmModel;
   if (typeof merged.localSttUrl !== "string") merged.localSttUrl = "";
