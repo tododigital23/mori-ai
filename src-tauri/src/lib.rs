@@ -1,7 +1,5 @@
 mod commands;
 
-use tauri::Manager;
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -16,22 +14,45 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::typing::type_text,
+            commands::typing::type_in_app,
             commands::desktop::check_accessibility,
             commands::desktop::get_permission_status,
             commands::desktop::open_privacy_settings,
+            commands::desktop::open_all_privacy_settings,
             commands::desktop::request_accessibility,
+            commands::screen::capture_screen_base64,
+            commands::screen::request_screen_recording,
+            commands::desktop::get_clipboard_text,
+            commands::desktop::set_clipboard_text,
+            commands::applescript::request_automation,
+            commands::applescript::read_browser_text,
+            commands::applescript::get_front_app,
+            commands::applescript::create_reminder,
+            commands::applescript::draft_mail,
+            commands::tidy::preview_desktop_tidy,
+            commands::tidy::apply_desktop_tidy,
+            commands::tidy::undo_desktop_tidy,
             commands::desktop::desktop_action,
+            commands::desktop::run_shell,
             commands::overlay::show_overlay,
             commands::overlay::hide_overlay,
             commands::overlay::set_overlay_mode,
+            commands::overlay::set_island_wide,
             commands::overlay::move_overlay,
+            commands::overlay::get_cursor_pos,
             commands::overlay::hide_main_window,
             commands::overlay::show_main_window,
+            commands::overlay::refocus_mic_host,
+            commands::overlay::wake_for_work,
+            commands::overlay::mic_host_health,
             commands::system::open_external,
             commands::system::open_url_in_app,
             commands::system::quit_app,
             commands::config::get_config_path,
             commands::config::ensure_mori_dir,
+            commands::config::append_agent_log,
+            commands::avatar::import_avatar_image,
+            commands::avatar::get_avatar_image_path,
             commands::voice::import_voice_file,
             commands::voice::get_local_voice_path,
             commands::voice::synthesize_local_tts,
@@ -46,12 +67,9 @@ pub fn run() {
             }
             // Warm XTTS clone daemon so custom.mp3 voice is used when speaking
             commands::voice::ensure_tts_daemon();
-            // Companion mode: park main (keep webview alive for mic) + tiny overlay
+            // Companion mode: park main + Dynamic Island on the menu bar
             let _ = commands::overlay::park_main_window(app.handle());
-            if let Some(overlay) = app.get_webview_window("overlay") {
-                let _ = overlay.show();
-                let _ = overlay.set_always_on_top(true);
-            }
+            let _ = commands::overlay::set_overlay_mode(app.handle().clone(), "island".into());
             Ok(())
         })
         .run(tauri::generate_context!())

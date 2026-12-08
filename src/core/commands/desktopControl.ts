@@ -63,7 +63,8 @@ export type LocationVoice =
   | { type: "where" }
   | { type: "enable" }
   | { type: "disable" }
-  | { type: "permissions" };
+  | { type: "permissions" }
+  | { type: "ultra_permissions" };
 
 export function detectLocationCommand(text: string): LocationVoice | null {
   const lower = normalize(text);
@@ -81,6 +82,13 @@ export function detectLocationCommand(text: string): LocationVoice | null {
     return { type: "disable" };
   }
   if (
+    /\b(modo\s+admin|ultra\s+admin|todos\s+los\s+permisos|dame\s+todos\s+los\s+permisos|permisos\s+completos|sin\s+restricciones|acceso\s+total)\b/.test(
+      lower,
+    )
+  ) {
+    return { type: "ultra_permissions" };
+  }
+  if (
     /\b(abre\s+(los\s+)?permisos|permisos\s+del\s+mac|accesibilidad|automatizacion)\b/.test(
       lower,
     )
@@ -88,4 +96,16 @@ export function detectLocationCommand(text: string): LocationVoice | null {
     return { type: "permissions" };
   }
   return null;
+}
+
+/** “ejecuta ls”, “corre en terminal: …” */
+export function detectShellCommand(text: string): string | null {
+  const lower = normalize(text);
+  const m =
+    lower.match(/\b(?:ejecuta|ejecutar|corre|corre\s+en\s+terminal|run)\s*[:\s]+(.+)$/i) ||
+    lower.match(/\ben\s+terminal\s+(.+)$/i);
+  const cmd = m?.[1]?.trim();
+  if (!cmd || cmd.length < 2) return null;
+  if (/^(por favor|please)$/i.test(cmd)) return null;
+  return cmd;
 }

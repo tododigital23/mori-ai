@@ -24,3 +24,10 @@ serde_json = "1"
 enigo = "0.3"
 dirs = "6"
 thiserror = "2"
+osakit = "0.3"
+base64 = "0.22"
+xcap = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSEvent", "NSScreen", "NSGraphics"] }

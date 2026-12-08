@@ -1,9 +1,22 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { MoriConfig } from "../types";
 import { synthesizeElevenLabs, toSpokenText } from "./customVoice";
 import { buildLexicon } from "./intelligence/correct";
 import { lexiconPromptHint } from "./intelligence/dictionary";
 import { cleanTranscript } from "./transcriptFilter";
+import { realtimeVoice } from "../ai/realtime";
+import {
+  remoteConfigSync,
+  remoteMicForceWake,
+  remoteMicPause,
+  remoteMicResume,
+  remoteMicStart,
+  remoteMicStop,
+  remoteMicUnstick,
+  remoteSpeak,
+  remoteSpeakStop,
+} from "./remoteHost";
 
 export type VoiceListener = {
   onAmplitude?: (value: number) => void;
@@ -38,10 +51,22 @@ export class VoiceEngine {
   private config: MoriConfig | null = null;
   private mime = "audio/webm";
   private processing = false;
+  /** True from transcript delivery until resumeListening — blocks eager unmute. */
+  private handling = false;
   private watchdog: ReturnType<typeof setInterval> | null = null;
   private peakRms = 0;
   private utteranceStartedAt = 0;
   private cooldownUntil = 0;
+  /** When mic was muted — used to unstick if UI/TTS never resumes. */
+  private ignoreSince = 0;
+  private unstickTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Smoothed ambient noise — VAD adapts so soft speech still triggers. */
+  private noiseFloor = 0.006;
+  /**
+   * Avatar/icon mode: mic+TTS run in the overlay webview (always visible).
+   * Main parks invisible and only handles commands — otherwise macOS suspends the mic.
+   */
+  private remoteHost = false;
 
   setListeners(listeners: VoiceListener) {
     this.listeners = { ...this.listeners, ...listeners };
@@ -55,13 +80,85 @@ export class VoiceEngine {
     return this.alwaysOn;
   }
 
+  isRemoteHost() {
+    return this.remoteHost;
+  }
+
+  isHandling() {
+    return this.handling;
+  }
+
+  /**
+   * Mark main as companion host without starting classic mic
+   * (used when overlay runs OpenAI Realtime).
+   */
+  markRemoteHost(config: MoriConfig) {
+    this.config = config;
+    this.remoteHost = true;
+    this.alwaysOn = true;
+    this.ignoreInput = false;
+    this.processing = false;
+    this.speaking = false;
+    this.stopUtterance(false);
+    this.stopWatchdog();
+    this.cleanupStream();
+    this.listeners.onListeningChange?.(true);
+  }
+
+  clearRemoteHost() {
+    this.remoteHost = false;
+  }
+
+  /** Hand mic to the floating overlay (modo solo icono / pipeline). */
+  async switchToRemoteHost(config: MoriConfig) {
+    const already = this.remoteHost && this.alwaysOn;
+    this.config = config;
+    this.remoteHost = true;
+    this.alwaysOn = true;
+    this.ignoreInput = false;
+    this.processing = false;
+    if (config.voiceMode === "realtime") {
+      this.markRemoteHost(config);
+      await remoteConfigSync(config);
+      return;
+    }
+    if (already) {
+      // Sync config only — never force-resume (interrupts island think/speak)
+      await remoteConfigSync(config);
+      return;
+    }
+    this.speaking = false;
+    this.stopUtterance(false);
+    this.stopWatchdog();
+    this.cleanupStream();
+    await remoteMicStart(config);
+    this.listeners.onListeningChange?.(true);
+  }
+
+  /** Bring mic back to main (modo extendido). */
+  async switchToLocalHost(config: MoriConfig) {
+    await remoteMicStop();
+    this.remoteHost = false;
+    await this.startAlwaysOn(config);
+  }
+
   async startAlwaysOn(config: MoriConfig) {
     this.config = config;
     this.alwaysOn = true;
     this.ignoreInput = false;
     this.processing = false;
     this.cooldownUntil = 0;
-    await this.ensureMic();
+    if (this.remoteHost) {
+      await remoteMicStart(config);
+      this.listeners.onListeningChange?.(true);
+      return;
+    }
+    // Keep existing stream if healthy — reopening mid-speech killed transcription
+    if (!this.stream || !this.analyser) {
+      await this.ensureMic();
+    } else {
+      await this.ensureMic();
+    }
     this.startWatchdog();
     this.listeners.onListeningChange?.(true);
   }
@@ -69,6 +166,11 @@ export class VoiceEngine {
   stopAlwaysOn() {
     this.alwaysOn = false;
     this.ignoreInput = false;
+    if (this.remoteHost) {
+      void remoteMicStop();
+      this.listeners.onListeningChange?.(false);
+      return;
+    }
     this.stopUtterance(false);
     this.stopWatchdog();
     this.cleanupStream();
@@ -76,32 +178,76 @@ export class VoiceEngine {
   }
 
   pauseListening() {
+    if (this.remoteHost) {
+      this.ignoreInput = true;
+      this.ignoreSince = performance.now();
+      void remoteMicPause();
+      return;
+    }
     this.ignoreInput = true;
+    this.ignoreSince = performance.now();
     this.stopUtterance(false);
   }
 
   resumeListening() {
     if (!this.alwaysOn) return;
+    this.handling = false;
     this.ignoreInput = false;
+    this.ignoreSince = 0;
     this.processing = false;
     this.silenceMs = 0;
     this.speechMs = 0;
     this.peakRms = 0;
     this.cooldownUntil = 0;
+    if (this.unstickTimer) {
+      clearTimeout(this.unstickTimer);
+      this.unstickTimer = null;
+    }
+    if (this.remoteHost) {
+      void remoteMicResume();
+      this.listeners.onListeningChange?.(true);
+      return;
+    }
     void this.ensureMic()
       .then(() => this.listeners.onListeningChange?.(true))
       .catch((err) => this.listeners.onError?.(err as Error));
   }
 
+  /** Hard recovery when the pipeline freezes mid-command. */
+  unstick() {
+    this.speaking = false;
+    this.processing = false;
+    this.handling = false;
+    this.ignoreInput = false;
+    this.ignoreSince = 0;
+    this.currentAudio = null;
+    this.cooldownUntil = 0;
+    if (this.unstickTimer) {
+      clearTimeout(this.unstickTimer);
+      this.unstickTimer = null;
+    }
+    if (this.remoteHost) {
+      void remoteMicUnstick();
+      return;
+    }
+    if (this.alwaysOn) this.resumeListening();
+  }
+
   forceWakeWordListen(config?: MoriConfig) {
     if (config) this.config = config;
     this.alwaysOn = true;
+    this.handling = false;
     this.ignoreInput = false;
     this.processing = false;
     this.speaking = false;
     this.cooldownUntil = 0;
     this.silenceMs = 0;
     this.speechMs = 0;
+    if (this.remoteHost) {
+      void remoteMicForceWake(this.config!);
+      this.listeners.onListeningChange?.(true);
+      return;
+    }
     this.stopUtterance(false);
     this.startWatchdog();
     void this.ensureMic()
@@ -129,6 +275,46 @@ export class VoiceEngine {
     const spoken = toSpokenText(text);
     if (!spoken) {
       this.resumeListening();
+      return;
+    }
+
+    // Only skip local TTS when Realtime is actually connected (not just configured)
+    if (realtimeVoice.isActive()) {
+      this.cooldownUntil = performance.now() + 300;
+      this.resumeListening();
+      return;
+    }
+
+    if (this.remoteHost) {
+      this.speaking = true;
+      this.ignoreInput = true;
+      this.listeners.onSpeakingChange?.(true);
+      try {
+        await remoteSpeak(config, spoken);
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            resolve();
+          };
+          const t = window.setTimeout(finish, 60_000);
+          void listen("mori://speak-done", () => {
+            window.clearTimeout(t);
+            finish();
+          }).then((un) => {
+            // Unlisten after first event via timeout cleanup path
+            window.setTimeout(() => un(), 60_500);
+          });
+        });
+      } catch (err) {
+        this.listeners.onError?.(err as Error);
+      } finally {
+        this.speaking = false;
+        this.listeners.onSpeakingChange?.(false);
+        this.cooldownUntil = performance.now() + 400;
+        this.resumeListening();
+      }
       return;
     }
 
@@ -187,40 +373,49 @@ export class VoiceEngine {
     };
     tick();
 
-    try {
-      if (!this.playCtx || this.playCtx.state === "closed") {
-        this.playCtx = new AudioContext();
-      }
-      if (this.playCtx.state === "suspended") await this.playCtx.resume();
-      const src = this.playCtx.createMediaElementSource(audio);
-      const gain = this.playCtx.createGain();
-      gain.gain.value = 2.0;
-      src.connect(gain);
-      gain.connect(this.playCtx.destination);
-      await new Promise<void>((resolve, reject) => {
-        audio.onended = () => {
-          try {
-            src.disconnect();
-            gain.disconnect();
-          } catch {
-            // ignore
+    // Simple playback — WebAudio MediaElementSource was hanging (no onended)
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      audio.onended = finish;
+      audio.onerror = () => reject(new Error("Audio playback failed"));
+      // Cap: never block the mic forever if onended never fires
+      const cap = window.setTimeout(finish, 28_000);
+      void audio
+        .play()
+        .then(() => {
+          // Prefer duration-based end when metadata available
+          const d = audio.duration;
+          if (Number.isFinite(d) && d > 0) {
+            window.setTimeout(finish, Math.min(28_000, d * 1000 + 400));
           }
-          resolve();
-        };
-        audio.onerror = () => reject(new Error("Audio playback failed"));
-        void audio.play().catch(reject);
-      });
-    } catch {
-      // Fallback without WebAudio gain
-      await new Promise<void>((resolve, reject) => {
-        audio.onended = () => resolve();
-        audio.onerror = () => reject(new Error("Audio playback failed"));
-        void audio.play().catch(reject);
-      });
-    }
+        })
+        .catch((err) => {
+          window.clearTimeout(cap);
+          reject(err);
+        });
+      audio.addEventListener(
+        "ended",
+        () => {
+          window.clearTimeout(cap);
+          finish();
+        },
+        { once: true },
+      );
+    });
   }
 
   stopSpeaking() {
+    if (this.remoteHost) {
+      void remoteSpeakStop();
+      this.speaking = false;
+      this.listeners.onSpeakingChange?.(false);
+      return;
+    }
     if (this.currentAudio) {
       this.currentAudio.pause();
       this.currentAudio = null;
@@ -311,16 +506,36 @@ export class VoiceEngine {
         this.lastTick = performance.now();
         this.loopVad();
       }
-      // Unstick mute only if truly idle (never while TTS audio element is alive)
+      const now = performance.now();
+      // Never eager-unmute while a command/TTS is in flight — only hard recover
       if (
         this.ignoreInput &&
+        !this.handling &&
         !this.speaking &&
         !this.processing &&
-        !this.currentAudio
+        !this.currentAudio &&
+        this.ignoreSince > 0 &&
+        now - this.ignoreSince > 2500
       ) {
         this.ignoreInput = false;
+        this.ignoreSince = 0;
       }
-    }, 2000);
+      // Hard unstick: muted too long (hung TTS or lost command handler)
+      if (
+        this.ignoreInput &&
+        this.ignoreSince > 0 &&
+        now - this.ignoreSince > 14_000
+      ) {
+        this.unstick();
+      }
+      if (this.speaking && this.currentAudio) {
+        const a = this.currentAudio;
+        if (a.ended || a.paused) {
+          this.stopSpeaking();
+          this.resumeListening();
+        }
+      }
+    }, 1000);
   }
 
   private stopWatchdog() {
@@ -340,10 +555,11 @@ export class VoiceEngine {
       return;
     }
 
+    // noiseSuppression OFF: on Mac it often kills soft speech before VAD sees it
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
-        noiseSuppression: true,
+        noiseSuppression: false,
         autoGainControl: true,
         channelCount: 1,
       },
@@ -383,18 +599,27 @@ export class VoiceEngine {
       sum += v * v;
     }
     const rms = Math.sqrt(sum / data.length);
+    // Idle mouth stays almost closed — before, max(0.04) looked like "always talking"
     this.listeners.onAmplitude?.(
       this.inUtterance || this.speaking
-        ? Math.min(1, rms * 5)
-        : Math.max(0.04, Math.min(1, rms * 4)),
+        ? Math.min(1, rms * 8)
+        : Math.min(1, rms * 5),
     );
 
-    // Aggressive endpointing — cut lag after you finish speaking
-    const SPEECH_THRESHOLD = 0.026;
-    const START_HOLD_MS = 80;
-    const SILENCE_END_MS = 600;
-    const MIN_SPEECH_MS = 200;
+    // Soft-speech friendly: adapt threshold to room noise (was fixed 0.026 = too loud)
+    if (!this.inUtterance && !this.speaking && !this.processing) {
+      this.noiseFloor = this.noiseFloor * 0.96 + rms * 0.04;
+      this.noiseFloor = Math.min(0.02, Math.max(0.002, this.noiseFloor));
+    }
+    const SPEECH_THRESHOLD = Math.min(
+      0.018,
+      Math.max(0.007, this.noiseFloor * 2.4 + 0.003),
+    );
+    const START_HOLD_MS = 55;
+    const SILENCE_END_MS = 700;
+    const MIN_SPEECH_MS = 140;
     const MAX_UTTERANCE_MS = 18_000;
+    const MIN_PEAK = Math.max(0.008, SPEECH_THRESHOLD * 0.85);
     const cooling = now < this.cooldownUntil;
 
     if (
@@ -416,7 +641,7 @@ export class VoiceEngine {
       } else if (this.inUtterance) {
         this.silenceMs += dt;
         const elapsed = now - this.utteranceStartedAt;
-        const hadVoice = this.peakRms >= 0.03;
+        const hadVoice = this.peakRms >= MIN_PEAK;
         if (
           (this.silenceMs >= SILENCE_END_MS &&
             this.speechMs >= MIN_SPEECH_MS &&
@@ -484,10 +709,19 @@ export class VoiceEngine {
       this.chunks = [];
       this.mediaRecorder = null;
 
-      const tooSmall = blob.size < 800;
-      const tooQuiet = peak > 0 && peak < 0.012;
-      const tooShort = speechMs < 160;
-      if (!transcribe || tooSmall || tooQuiet || tooShort || !this.config) {
+      const tooSmall = blob.size < 280;
+      const tooQuiet = peak > 0 && peak < 0.004;
+      const tooShort = speechMs < 55;
+      if (!this.config) {
+        this.listeners.onError?.(
+          new Error("Mic activo pero sin config/API — reinicia MORI AI"),
+        );
+        this.ignoreInput = false;
+        this.processing = false;
+        this.resumeListening();
+        return;
+      }
+      if (!transcribe || tooSmall || tooQuiet || tooShort) {
         this.ignoreInput = false;
         this.processing = false;
         this.resumeListening();
@@ -496,19 +730,27 @@ export class VoiceEngine {
 
       this.processing = true;
       this.ignoreInput = true;
+      this.ignoreSince = performance.now();
       try {
         const text = await this.transcribe(this.config, blob, type);
         const cleaned = cleanTranscript(text);
         if (cleaned) {
-          this.cooldownUntil = performance.now() + 250;
+          this.handling = true;
+          this.ignoreInput = true;
+          this.ignoreSince = performance.now();
+          this.cooldownUntil = performance.now() + 200;
           this.listeners.onTranscript?.(cleaned);
+          // If handler never resumes after the command, unstick mic
+          if (this.unstickTimer) clearTimeout(this.unstickTimer);
+          this.unstickTimer = setTimeout(() => {
+            if (this.ignoreInput && !this.speaking) this.unstick();
+          }, 16_000);
         } else {
-          this.ignoreInput = false;
+          // Heard audio but STT empty / filtered — keep listening
           this.resumeListening();
         }
       } catch (err) {
         this.listeners.onError?.(err as Error);
-        this.ignoreInput = false;
         this.resumeListening();
       } finally {
         this.processing = false;
@@ -547,40 +789,19 @@ export class VoiceEngine {
   ): Promise<string> {
     if (!config.apiKey) throw new Error("API key requerida para escucharte (STT)");
 
-    const ext = mime.includes("mp4") ? "mp4" : mime.includes("wav") ? "wav" : "webm";
+    const { getAiProvider } = await import("../ai/provider");
     const name = config.assistantName || "Noe";
     const lexicon = buildLexicon(config);
     const vocab = lexiconPromptHint(lexicon);
-    // Fast model first for low latency; fall back to heavier ones
-    const attempts = ["gpt-4o-mini-transcribe", "whisper-1", "gpt-4o-transcribe"];
-
-    let lastErr = "";
-    for (const model of attempts) {
-      const form = new FormData();
-      form.append("file", blob, `speech.${ext}`);
-      form.append("model", model);
-      form.append("language", "es");
-      form.append("temperature", "0");
-      form.append(
-        "prompt",
-        `Español (puede mezclar inglés técnico). Conversación con ${name}. ${vocab} Transcribe exactamente lo dicho, respetando nombres propios.`,
-      );
-
-      const res = await fetch(
-        `${config.baseUrl.replace(/\/$/, "")}/audio/transcriptions`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${config.apiKey}` },
-          body: form,
-        },
-      );
-      if (res.ok) {
-        const json = await res.json();
-        return (json.text || "").trim();
-      }
-      lastErr = `${model} ${res.status}`;
-    }
-    throw new Error(`STT error: ${lastErr}`);
+    return getAiProvider().transcribe(config, {
+      blob,
+      mime,
+      language: "es",
+      prompt:
+        `Transcribe en español lo que se dice (comandos en español). Conversación con ${name}. ${vocab} ` +
+        `Si hay silencio o ruido, deja el texto vacío. NO inventes frases, gracias ni subtítulos. ` +
+        `Mantén nombres propios exactos.`,
+    });
   }
 }
 

@@ -30,15 +30,28 @@ function migrate(saved: Partial<MoriConfig> | undefined): MoriConfig {
       merged.ttsProvider = "local";
     }
   }
+  if (typeof merged.useLiveLocation !== "boolean") {
+    merged.useLiveLocation = true;
+  }
+  // Spanish-only voice replies
+  merged.replyLanguage = "es";
   if (
     !merged.localTtsVoice ||
-    merged.localTtsVoice === "es-ES-ElviraNeural" ||
-    merged.localTtsVoice === "es-ES-LuciaNeural"
+    /^en-/i.test(merged.localTtsVoice) ||
+    merged.localTtsVoice === "en-US-JennyNeural" ||
+    merged.localTtsVoice === "en-US-AriaNeural"
   ) {
     merged.localTtsVoice = "es-ES-XimenaNeural";
   }
-  if (typeof merged.useLiveLocation !== "boolean") {
-    merged.useLiveLocation = true;
+  // Prefer Spain when user stored Guadalajara without country (avoid MX mix-up)
+  if (
+    merged.city &&
+    /^guadalajara\s*$/i.test(merged.city.trim())
+  ) {
+    merged.city = "Guadalajara, Spain";
+  }
+  if (/guadalajara.*espa[nñ]a/i.test(merged.city || "")) {
+    merged.city = "Guadalajara, Spain";
   }
   if (!Array.isArray(merged.voiceDictionary)) {
     merged.voiceDictionary = [...DEFAULT_CONFIG.voiceDictionary];
@@ -49,6 +62,44 @@ function migrate(saved: Partial<MoriConfig> | undefined): MoriConfig {
   // Prefer speed: disable LLM polish unless user explicitly keeps it on in Ajustes
   if (typeof merged.voiceLlmPolish !== "boolean") {
     merged.voiceLlmPolish = false;
+  }
+  // Privacy default: do not send free chat to the cloud unless opted in
+  if (typeof merged.allowCloudChat !== "boolean") {
+    merged.allowCloudChat = false;
+  }
+  if (
+    !merged.avatarStyle ||
+    !["girl", "boy", "emoji", "orb", "robot", "custom"].includes(merged.avatarStyle)
+  ) {
+    // Legacy "soft" (drawn face) → girl emoji
+    merged.avatarStyle =
+      (merged.avatarStyle as string) === "soft"
+        ? "girl"
+        : DEFAULT_CONFIG.avatarStyle;
+  }
+  if (!merged.avatarEmoji) {
+    merged.avatarEmoji =
+      merged.avatarStyle === "boy"
+        ? "👦"
+        : merged.avatarStyle === "girl"
+          ? "👩"
+          : DEFAULT_CONFIG.avatarEmoji;
+  }
+  if (typeof merged.avatarImagePath !== "string") {
+    merged.avatarImagePath = "";
+  }
+  // Migrate legacy chat models → GPT-5.5 brain
+  if (
+    !merged.model ||
+    merged.model === "gpt-4o-mini" ||
+    merged.model === "gpt-4o" ||
+    merged.model === "gpt-4.1" ||
+    merged.model === "gpt-4.1-mini"
+  ) {
+    merged.model = DEFAULT_CONFIG.model;
+  }
+  if (merged.voiceMode !== "pipeline" && merged.voiceMode !== "realtime") {
+    merged.voiceMode = DEFAULT_CONFIG.voiceMode;
   }
   return merged;
 }

@@ -4,13 +4,15 @@ const GARBAGE = [
   /^(amen|amén|subtitles?|subt[ií]tulos?)\.?$/i,
   /^(music|m[uú]sica|\(music\)|\[music\])\.?$/i,
   /^(applause|aplausos)\.?$/i,
-  /^(you|the|a|el|la|un|una|um+|uh+|eh+)\.?$/i,
-  /^(bye|adios|adiós)\.?$/i,
+  /^(you|the|a|el|la|un|una|um+|uh+|eh+|ah+|mm+)\.?$/i,
+  /^(bye|adios|adiós|ok|okay|vale)\.?$/i,
   /^[\s.·•…♪♫\-–—]+$/,
   /^(null|undefined|none)\.?$/i,
   /suscri[bp]/i,
   /www\.|http|\.com\b/i,
   /^[\d\s:]+$/,
+  /^(hola hola|test|prueba)\.?$/i,
+  /^(.{1,12})\1+$/i, // repeated short chunk
 ];
 
 /** Keep only plausible spoken Spanish/English commands or questions. */
@@ -23,7 +25,6 @@ export function cleanTranscript(raw: string): string | null {
   if (t.length < 2) return null;
   if (t.length > 280) t = t.slice(0, 280);
 
-  // Too few letters → noise
   const letters = (t.match(/\p{L}/gu) || []).length;
   if (letters < 2) return null;
 
@@ -31,9 +32,12 @@ export function cleanTranscript(raw: string): string | null {
     if (re.test(t)) return null;
   }
 
-  // Repeated single word spam
-  const words = t.toLowerCase().split(/\s+/);
+  const words = t.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length >= 3 && new Set(words).size === 1) return null;
+
+  // Whisper often pads with “Gracias.” at the end of silence
+  t = t.replace(/\s*(gracias|thank you|thanks for watching)\.?\s*$/i, "").trim();
+  if (t.length < 2) return null;
 
   return t;
 }

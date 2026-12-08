@@ -240,23 +240,23 @@ end try"#,
 }
 
 fn is_process_running(name: &str) -> bool {
-    // Case-insensitive match on process name (not full command line)
-    let exact = Command::new("pgrep").args(["-ix", name]).status();
+    // Exact process name only — NEVER loose -i (matches "Chrome Helper" after quit)
+    let exact = Command::new("pgrep").args(["-x", name]).status();
     if matches!(exact, Ok(s) if s.success()) {
         return true;
     }
-    // Partial / spaced names e.g. "Google Chrome"
-    let loose = Command::new("pgrep").args(["-i", name]).status();
-    matches!(loose, Ok(s) if s.success())
+    // Case-insensitive exact (pgrep -ix)
+    let ci = Command::new("pgrep").args(["-ix", name]).status();
+    matches!(ci, Ok(s) if s.success())
 }
 
 fn process_aliases(app: &str) -> Vec<String> {
     match app {
         "Safari" => vec!["Safari".into()],
         "Firefox" => vec!["firefox".into(), "Firefox".into()],
-        "Google Chrome" => vec!["Google Chrome".into(), "Chrome".into()],
-        "Microsoft Edge" => vec!["Microsoft Edge".into(), "Edge".into(), "MSEdge".into()],
-        "Brave Browser" => vec!["Brave Browser".into(), "Brave".into()],
+        "Google Chrome" => vec!["Google Chrome".into()],
+        "Microsoft Edge" => vec!["Microsoft Edge".into(), "MSEdge".into()],
+        "Brave Browser" => vec!["Brave Browser".into()],
         "Opera" => vec!["Opera".into()],
         "Arc" => vec!["Arc".into()],
         "Telegram" => vec!["Telegram".into()],
@@ -267,7 +267,7 @@ fn process_aliases(app: &str) -> Vec<String> {
         "Notion" => vec!["Notion".into()],
         "Figma" => vec!["Figma".into()],
         "Terminal" => vec!["Terminal".into()],
-        "Visual Studio Code" => vec!["Code".into(), "Electron".into()],
+        "Visual Studio Code" => vec!["Code".into()],
         "Notes" => vec!["Notes".into()],
         "Calendar" => vec!["Calendar".into()],
         "Mail" => vec!["Mail".into()],

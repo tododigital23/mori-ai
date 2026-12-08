@@ -5,13 +5,17 @@ export type LiveFact = {
   text: string;
 };
 
-const WEATHER_RE =
-  /(tiempo\s+que\s+hace|qu[eé]\s+tiempo|el\s+tiempo|tiempo\s+de|clima|temperatura|llueve|llover|hace\s+(fr[ií]o|calor)|weather|forecast|humedad|viento|hace\s+buen\s+d[ií]a|va\s+a\s+llover)/i;
+export type ReplyLang = "en" | "es";
 
-const TIME_RE = /(qu[eé]\s+hora|la\s+hora|what\s+time|\bhora\b)/i;
-const DATE_RE = /(qu[eé]\s+d[ií]a|la\s+fecha|hoy\s+es|what\s+day|fecha\s+de\s+hoy)/i;
+const WEATHER_RE =
+  /(tiempo\s+que\s+(va\s+a\s+)?hacer|tiempo\s+que\s+hace|qu[eé]\s+tiempo|qu[eé]\s+tipo(?=\s+(va|hace|ser|ser[aá]|hoy))|el\s+tiempo|dime\s+el\s+tiempo|tiempo\s+de|clima|temperatura|llueve|llover|hace\s+(fr[ií]o|calor)|weather|forecast|humidity|wind|what.?s\s+the\s+weather|how.?s\s+the\s+weather|va\s+a\s+llover|va\s+a\s+ser\s+hoy|mi\s+zona)/i;
+
+const TIME_RE =
+  /(qu[eé]\s+hora|la\s+hora|what\s+time|dime\s+la\s+hora|\bhora\s+es\b|tell\s+me\s+the\s+time)/i;
+const DATE_RE =
+  /(qu[eé]\s+d[ií]a|la\s+fecha|hoy\s+es|what\s+day|fecha\s+de\s+hoy|qu[eé]\s+d[ií]a\s+es|what.?s\s+the\s+date)/i;
 const WHERE_RE =
-  /(donde\s+estoy|d[oó]nde\s+estoy|mi\s+ubicaci[oó]n|where\s+am\s+i|en\s+qu[eé]\s+ciudad)/i;
+  /(donde\s+estoy|d[oó]nde\s+estoy|mi\s+ubicaci[oó]n|where\s+am\s+i|en\s+qu[eé]\s+ciudad|my\s+(area|zone|location))/i;
 
 export function needsLiveInfo(text: string): boolean {
   return (
@@ -38,13 +42,13 @@ export function isDateAsk(text: string): boolean {
   return DATE_RE.test(text);
 }
 
-/** Extract city from "tiempo de Toledo", "en Barcelona", "Toledo-España" */
+/** Extract city from "tiempo de Toledo", "weather in Barcelona" */
 export function extractCityFromText(text: string, fallback = ""): string {
   const t = text.trim();
 
   const patterns = [
-    /(?:tiempo|clima|temperatura|weather)\s+(?:de|en|para)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ][\wÁÉÍÓÚÑáéíóúñ\-]+(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][\wÁÉÍÓÚÑáéíóúñ\-]+)?)/i,
-    /(?:en|de|para)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ][\wÁÉÍÓÚÑáéíóúñ\-]+)(?:\s*[-–,]\s*(?:España|Spain|México|Mexico|Argentina|Colombia|Chile|Perú|Peru))?/i,
+    /(?:tiempo|clima|temperatura|weather)\s+(?:de|en|para|in|for)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ][\wÁÉÍÓÚÑáéíóúñ\-]+(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ][\wÁÉÍÓÚÑáéíóúñ\-]+)?)/i,
+    /(?:en|de|para|in|for)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ][\wÁÉÍÓÚÑáéíóúñ\-]+)(?:\s*[-–,]\s*(?:España|Spain|México|Mexico|Argentina|Colombia|Chile|Perú|Peru))?/i,
     /\b([A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,})(?:\s*[-–]\s*(?:España|Spain))\b/,
   ];
 
@@ -52,9 +56,8 @@ export function extractCityFromText(text: string, fallback = ""): string {
     const m = t.match(re);
     if (m?.[1]) {
       let city = m[1].replace(/[-–].*$/, "").trim();
-      // Ignore common words mistaken as cities
       if (
-        /^(el|la|los|las|un|una|hoy|ahora|tiempo|clima|que|hace|dime|necesito)$/i.test(
+        /^(el|la|los|las|un|una|hoy|ahora|tiempo|clima|que|hace|dime|necesito|the|my|zone|area)$/i.test(
           city,
         )
       ) {
@@ -66,14 +69,52 @@ export function extractCityFromText(text: string, fallback = ""): string {
   return fallback;
 }
 
-async function geocodeCity(city: string): Promise<{ lat: number; lon: number; name: string } | null> {
-  const q = city.trim() || "Madrid";
-  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=1&language=es&format=json`;
+function parseCityQuery(city: string): { name: string; countryCode?: string } {
+  const raw = city.trim();
+  const lower = raw.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  if (/espana|spain|\bes\b/.test(lower)) {
+    const name = raw
+      .split(/[,/-]/)[0]
+      .replace(/\b(españa|espana|spain)\b/gi, "")
+      .trim();
+    return { name: name || "Guadalajara", countryCode: "ES" };
+  }
+  if (/mexico|méxico|\bmx\b/.test(lower)) {
+    const name = raw.split(/[,/-]/)[0].replace(/\b(m[eé]xico|mexico)\b/gi, "").trim();
+    return { name: name || "Guadalajara", countryCode: "MX" };
+  }
+  return { name: raw || "Madrid" };
+}
+
+async function geocodeCity(
+  city: string,
+): Promise<{ lat: number; lon: number; name: string } | null> {
+  const { name, countryCode } = parseCityQuery(city);
+  let url =
+    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}` +
+    `&count=5&language=en&format=json`;
+  if (countryCode) url += `&countryCode=${countryCode}`;
+
   const res = await fetch(url);
   if (!res.ok) return null;
   const json = await res.json();
-  const hit = json.results?.[0];
-  if (!hit) return null;
+  const results = (json.results || []) as Array<{
+    latitude: number;
+    longitude: number;
+    name: string;
+    admin1?: string;
+    country?: string;
+    country_code?: string;
+  }>;
+  if (!results.length) return null;
+
+  let hit = results[0];
+  if (countryCode) {
+    hit =
+      results.find(
+        (r) => (r.country_code || "").toUpperCase() === countryCode,
+      ) || hit;
+  }
   return {
     lat: hit.latitude,
     lon: hit.longitude,
@@ -81,16 +122,19 @@ async function geocodeCity(city: string): Promise<{ lat: number; lon: number; na
   };
 }
 
-let coordsCache: { key: string; at: number; value: { lat: number; lon: number; name: string } } | null =
-  null;
+let coordsCache: {
+  key: string;
+  at: number;
+  value: { lat: number; lon: number; name: string };
+} | null = null;
 
 async function resolveCoords(
   city: string,
   preferLive = false,
 ): Promise<{ lat: number; lon: number; name: string }> {
-  // Prefer GPS when walking / no explicit city
+  // Prefer GPS for “my area / mi zona”
   if (preferLive || !city.trim()) {
-    const live = await getLiveLocation(false);
+    const live = await getLiveLocation(true);
     if (live) {
       const value = { lat: live.lat, lon: live.lon, name: live.label };
       coordsCache = { key: `live:${live.label}`, at: Date.now(), value };
@@ -99,7 +143,11 @@ async function resolveCoords(
   }
 
   const key = city.trim().toLowerCase() || "madrid";
-  if (coordsCache && coordsCache.key === key && Date.now() - coordsCache.at < 30 * 60_000) {
+  if (
+    coordsCache &&
+    coordsCache.key === key &&
+    Date.now() - coordsCache.at < 30 * 60_000
+  ) {
     return coordsCache.value;
   }
 
@@ -118,16 +166,36 @@ async function resolveCoords(
     return value;
   }
 
-  const fallback = (await geocodeCity(city || "Madrid")) || {
+  const fallback = (await geocodeCity(city || "Madrid,Spain")) || {
     lat: 40.4168,
     lon: -3.7038,
-    name: "Madrid",
+    name: "Madrid, Spain",
   };
   coordsCache = { key, at: Date.now(), value: fallback };
   return fallback;
 }
 
-const WMO: Record<number, string> = {
+const WMO_EN: Record<number, string> = {
+  0: "clear",
+  1: "mostly clear",
+  2: "partly cloudy",
+  3: "overcast",
+  45: "foggy",
+  48: "foggy",
+  51: "light drizzle",
+  53: "drizzle",
+  55: "heavy drizzle",
+  61: "light rain",
+  63: "rain",
+  65: "heavy rain",
+  71: "light snow",
+  73: "snow",
+  75: "heavy snow",
+  80: "showers",
+  95: "thunderstorms",
+};
+
+const WMO_ES: Record<number, string> = {
   0: "despejado",
   1: "casi despejado",
   2: "parcialmente nublado",
@@ -150,6 +218,7 @@ const WMO: Record<number, string> = {
 async function fetchWeatherSpoken(
   city: string,
   preferLive = false,
+  lang: ReplyLang = "es",
 ): Promise<string> {
   const place = await resolveCoords(city, preferLive);
   const url =
@@ -158,16 +227,27 @@ async function fetchWeatherSpoken(
     `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`;
 
   const res = await fetch(url);
-  if (!res.ok) throw new Error("No pude consultar el clima");
+  if (!res.ok) {
+    throw new Error(lang === "en" ? "Weather lookup failed" : "No pude consultar el clima");
+  }
   const json = await res.json();
   const cur = json.current;
   const daily = json.daily;
-  const desc = WMO[cur.weather_code as number] || "variable";
+  const code = cur.weather_code as number;
+  const desc =
+    lang === "en" ? WMO_EN[code] || "mixed" : WMO_ES[code] || "variable";
   const temp = Math.round(cur.temperature_2m);
   const max = Math.round(daily.temperature_2m_max[0]);
   const min = Math.round(daily.temperature_2m_min[0]);
   const rain = daily.precipitation_probability_max[0];
 
+  if (lang === "en") {
+    return (
+      `Right now in ${place.name} it's ${desc}, ${temp} degrees. ` +
+      `Today high ${max}, low ${min}. ` +
+      `Rain chance ${rain} percent.`
+    );
+  }
   return (
     `Ahora en ${place.name} está ${desc}, a ${temp} grados. ` +
     `Hoy subirá a ${max} y bajará a ${min}. ` +
@@ -175,27 +255,30 @@ async function fetchWeatherSpoken(
   );
 }
 
-function spokenTime(): string {
-  const time = new Date().toLocaleTimeString("es-ES", {
+function spokenTime(lang: ReplyLang): string {
+  const locale = lang === "en" ? "en-US" : "es-ES";
+  const time = new Date().toLocaleTimeString(locale, {
     hour: "2-digit",
     minute: "2-digit",
   });
-  return `Son las ${time}.`;
+  return lang === "en" ? `It's ${time}.` : `Son las ${time}.`;
 }
 
-function spokenDate(): string {
-  const date = new Date().toLocaleDateString("es-ES", {
+function spokenDate(lang: ReplyLang): string {
+  const locale = lang === "en" ? "en-US" : "es-ES";
+  const date = new Date().toLocaleDateString(locale, {
     weekday: "long",
     day: "numeric",
     month: "long",
   });
-  return `Hoy es ${date}.`;
+  return lang === "en" ? `Today is ${date}.` : `Hoy es ${date}.`;
 }
 
 export async function answerFastFact(
   userText: string,
   defaultCity: string,
   useLiveLocation = true,
+  lang: ReplyLang = "es",
 ): Promise<string | null> {
   const t = userText.trim();
   if (!t || t.length > 200) return null;
@@ -203,23 +286,39 @@ export async function answerFastFact(
   if (isWhereAsk(t)) {
     const live = await getLiveLocation(true);
     if (!live) {
-      return "No tengo permiso de ubicación. Actívalo en Ajustes del Mac → Privacidad → Ubicación, y en Ajustes de MORI.";
+      return lang === "en"
+        ? "I don't have location permission. Enable it in Mac Privacy → Location, and in MORI Settings."
+        : "No tengo permiso de ubicación. Actívalo en Ajustes del Mac → Privacidad → Ubicación.";
     }
-    return `Estás cerca de ${live.label}.`;
+    return lang === "en"
+      ? `You're near ${live.label}.`
+      : `Estás cerca de ${live.label}.`;
   }
 
   if (isWeatherAsk(t)) {
     const spokenCity = extractCityFromText(t, "");
-    const city = spokenCity || (useLiveLocation ? "" : defaultCity || "Madrid");
+    // “my zone / mi zona” → GPS; else configured city (e.g. Guadalajara, Spain)
+    const wantLive =
+      useLiveLocation &&
+      (!spokenCity || /\b(mi\s+zona|my\s+(area|zone)|here|aqui|aquí)\b/i.test(t));
+    const city =
+      spokenCity ||
+      (wantLive ? "" : defaultCity || "Guadalajara, Spain");
     try {
-      return await fetchWeatherSpoken(city, useLiveLocation && !spokenCity);
+      return await fetchWeatherSpoken(
+        city || defaultCity || "Guadalajara, Spain",
+        wantLive || (!spokenCity && useLiveLocation),
+        lang,
+      );
     } catch (err) {
-      return `No pude mirar el tiempo ahora mismo. ${(err as Error).message}`;
+      return lang === "en"
+        ? `I couldn't check the weather. ${(err as Error).message}`
+        : `No pude mirar el tiempo ahora mismo. ${(err as Error).message}`;
     }
   }
 
-  if (isTimeAsk(t)) return spokenTime();
-  if (isDateAsk(t)) return spokenDate();
+  if (isTimeAsk(t)) return spokenTime(lang);
+  if (isDateAsk(t)) return spokenDate(lang);
 
   return null;
 }
@@ -228,24 +327,18 @@ export async function gatherLiveContext(
   userText: string,
   defaultCity: string,
   useLiveLocation = true,
+  lang: ReplyLang = "es",
 ): Promise<string> {
   if (!needsLiveInfo(userText)) return "";
   try {
-    if (isWhereAsk(userText)) {
-      const live = await getLiveLocation(true);
-      return live
-        ? `Ubicación actual: ${live.label} (${live.lat.toFixed(3)}, ${live.lon.toFixed(3)})`
-        : "Ubicación no disponible (permiso denegado).";
-    }
-    if (isWeatherAsk(userText)) {
-      const spokenCity = extractCityFromText(userText, "");
-      const city = spokenCity || (useLiveLocation ? "" : defaultCity || "Madrid");
-      return await fetchWeatherSpoken(city, useLiveLocation && !spokenCity);
-    }
-    if (isTimeAsk(userText)) return spokenTime();
-    if (isDateAsk(userText)) return spokenDate();
+    const fact = await answerFastFact(
+      userText,
+      defaultCity,
+      useLiveLocation,
+      lang,
+    );
+    return fact || "";
   } catch (err) {
-    return `Error datos en vivo: ${(err as Error).message}`;
+    return `Live data error: ${(err as Error).message}`;
   }
-  return "";
 }

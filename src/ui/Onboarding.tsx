@@ -54,7 +54,13 @@ export function Onboarding({ config, onComplete }: Props) {
     <div className="flex h-full items-center justify-center p-6">
       <div className="mori-panel w-full max-w-xl rounded-3xl p-8" style={{ animation: "mori-fade-up 0.45s ease" }}>
         <div className="mb-6 flex justify-center">
-          <MoriAvatar state={step === 0 ? "smile" : step === 3 ? "listening" : "idle"} size={180} />
+          <MoriAvatar
+            state={step === 0 ? "smile" : step === 3 ? "listening" : "idle"}
+            size={180}
+            style={config.avatarStyle || "girl"}
+            emoji={config.avatarEmoji || "👩"}
+            imagePath={config.avatarImagePath || ""}
+          />
         </div>
         <div
           className="mb-2 text-center text-xs tracking-[0.25em]"
