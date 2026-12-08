@@ -300,7 +300,8 @@ export class VoiceEngine {
       return;
     }
     if (this.usesNativeSpeech(this.config)) {
-      if (this.config) this.startNativeSpeech(this.config);
+      // Keep existing session — restarting every keepalive caused blink/Dock bounce
+      if (!this.nativeSpeech && this.config) this.startNativeSpeech(this.config);
       this.listeners.onListeningChange?.(true);
       return;
     }
@@ -347,7 +348,7 @@ export class VoiceEngine {
       return;
     }
     if (this.usesNativeSpeech(this.config)) {
-      if (this.config) this.startNativeSpeech(this.config);
+      if (!this.nativeSpeech && this.config) this.startNativeSpeech(this.config);
       this.listeners.onListeningChange?.(true);
       return;
     }

@@ -85,19 +85,24 @@ export class NativeSpeechSession {
 
     this.rec.onstart = () => this.handlers.onListeningChange?.(true);
     this.rec.onend = () => {
-      this.handlers.onListeningChange?.(false);
-      // Browser stops continuous sessions — restart if still wanted
-      if (this.wanted) {
-        window.setTimeout(() => {
-          if (this.wanted) {
-            try {
-              this.rec?.start();
-            } catch {
-              // already started
-            }
-          }
-        }, 250);
+      // Soft restart — do NOT emit listening=false (that flickered island + Dock)
+      if (!this.wanted) {
+        this.handlers.onListeningChange?.(false);
+        return;
       }
+      window.setTimeout(() => {
+        if (!this.wanted) return;
+        try {
+          this.rec?.start();
+        } catch {
+          // Session dead — recreate quietly without UI thrash
+          try {
+            this.start();
+          } catch {
+            // ignore
+          }
+        }
+      }, 250);
     };
     this.rec.onerror = (ev) => {
       const err = ev.error;

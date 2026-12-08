@@ -347,8 +347,8 @@ body::before {
 
 .mori-island-dot--on {
   background: #22c55e;
-  box-shadow: 0 0 6px rgba(34, 197, 94, 0.9);
-  animation: mori-island-pulse 1.6s ease-in-out infinite;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.55);
+  /* No infinite pulse — looked like continuous blinking */
 }
 
 .mori-island-waves {

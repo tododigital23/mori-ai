@@ -76,6 +76,8 @@ pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
 
 pub fn park_main_window(app: &AppHandle) -> Result<(), String> {
     set_companion(true);
+    // Hide Dock tile while island-only — stops bounce/flicker from host show()
+    set_activation_policy_accessory();
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.set_decorations(false);
         let _ = main.set_skip_taskbar(true);
@@ -87,7 +89,10 @@ pub fn park_main_window(app: &AppHandle) -> Result<(), String> {
             .set_position(tauri::LogicalPosition::new(-4000.0, -4000.0))
             .map_err(|e| e.to_string())?;
         let _ = main.set_ignore_cursor_events(true);
-        main.show().map_err(|e| e.to_string())?;
+        // Only show once if needed — repeated show() bounced the Dock
+        if !main.is_visible().unwrap_or(false) {
+            main.show().map_err(|e| e.to_string())?;
+        }
         apply_companion_chrome(&main);
         if let Ok(overlay) = get_overlay(app) {
             let _ = place_island_on_menu_bar(&overlay);
@@ -193,6 +198,7 @@ pub fn mic_host_health(app: AppHandle) -> Result<MicHostHealth, String> {
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     set_companion(false);
+    set_activation_policy_regular();
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.set_ignore_cursor_events(false);
         let _ = main.set_decorations(true);
@@ -641,6 +647,34 @@ fn apply_companion_chrome(win: &WebviewWindow) {
     set_ignores_mouse(win, true);
     demote_key_window(win);
 }
+
+#[cfg(target_os = "macos")]
+fn set_activation_policy_accessory() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+}
+
+#[cfg(target_os = "macos")]
+fn set_activation_policy_regular() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_activation_policy_accessory() {}
+
+#[cfg(not(target_os = "macos"))]
+fn set_activation_policy_regular() {}
 
 fn set_window_alpha(win: &WebviewWindow, alpha: f64) {
     #[cfg(target_os = "macos")]
