@@ -74,6 +74,7 @@ HERRAMIENTAS (Agent):
 - type_in_app: pressEnter=false por defecto. Solo pressEnter=true si el usuario dijo manda/envía/enviar.
 - Si el usuario dice “copia lo seleccionado”, usa desktop_action copy y luego clipboard_get o type_in_app.
 - Si pide leer Safari/página, usa read_browser con browser="Safari" (u otro).
+- Si pide actualizar apps/programas/actualizaciones: desktop_action update_apps (abre Software Update + App Store y resume Homebrew). Para “actualiza brew”: brew_upgrade.
 - CRÍTICO: Responde SOLO en español. Nunca en inglés. 1–3 frases cortas.`,
     },
     ...toChatTurns(optimized.messages),

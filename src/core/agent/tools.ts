@@ -130,7 +130,7 @@ export const MORI_TOOLS: MoriToolDef[] = [
   {
     name: "desktop_action",
     description:
-      "System hotkeys: copy, paste, select_all, volume, lock, sleep, spotlight, media, etc. Prefer copy before reading selection.",
+      "System hotkeys and helpers: copy/paste/volume/lock/sleep/media, plus app updates (update_apps opens Software Update + App Store; brew_upgrade upgrades Homebrew). Prefer copy before reading selection.",
     parameters: {
       type: "object",
       properties: {
@@ -159,6 +159,11 @@ export const MORI_TOOLS: MoriToolDef[] = [
             "prev_track",
             "empty_trash",
             "dark_mode",
+            "update_apps",
+            "open_software_update",
+            "open_app_store_updates",
+            "brew_outdated",
+            "brew_upgrade",
           ],
         },
       },

@@ -1017,6 +1017,22 @@ export default function App() {
         return;
       }
       voiceEngine.pauseListening();
+      if (/update|brew|actualiz/i.test(cmd.action)) {
+        void (async () => {
+          try {
+            const result = await invoke<string>("desktop_action", {
+              action: cmd.action,
+            });
+            await pushAssistantReply(result || `${cmd.label}.`, trimmed);
+          } catch (err) {
+            await pushAssistantReply(
+              `No pude actualizar: ${(err as Error).message}`.slice(0, 160),
+              trimmed,
+            );
+          }
+        })();
+        return;
+      }
       speakThen(`${cmd.label}.`, trimmed, async () => {
         await invoke("desktop_action", { action: cmd.action });
       });

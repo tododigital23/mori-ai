@@ -43,6 +43,32 @@ const RULES: Array<{ re: RegExp; action: string; label: string; confirm?: boolea
   { re: /\b(anterior\s+(cancion|pista)|previous\s+track)\b/, action: "prev_track", label: "anterior" },
   { re: /\b(vacia\s+la\s+papelera|vaciar\s+papelera)\b/, action: "empty_trash", label: "vaciar papelera", confirm: true },
   { re: /\b(modo\s+oscuro|dark\s*mode|cambia\s+el\s+tema)\b/, action: "dark_mode", label: "modo oscuro" },
+  // App / system updates
+  {
+    re: /\b(actualiza(?:r)?\s+(con\s+)?(?:home)?brew|upgrade\s+brew|brew\s+upgrade)\b/,
+    action: "brew_upgrade",
+    label: "actualizar Homebrew",
+  },
+  {
+    re: /\b(que\s+hay\s+(?:en\s+)?brew|brew\s+outdated|paquetes\s+pendientes\s+(?:de\s+)?brew)\b/,
+    action: "brew_outdated",
+    label: "ver Homebrew pendiente",
+  },
+  {
+    re: /\b(abre\s+(?:la\s+)?(?:app\s+)?store(?:\s+de\s+actualizaciones)?|actualizaciones\s+(?:de\s+la\s+)?app\s+store)\b/,
+    action: "open_app_store_updates",
+    label: "App Store · actualizaciones",
+  },
+  {
+    re: /\b(abre\s+(?:la\s+)?actualizaci[oó]n\s+(?:de\s+)?(?:software|sistema)|software\s+update|actualizaci[oó]n\s+de\s+software)\b/,
+    action: "open_software_update",
+    label: "Actualización de Software",
+  },
+  {
+    re: /\b(actualiza(?:r)?\s+(?:las\s+|mis\s+)?(?:apps|aplicaciones|programas)|ayuda(?:me)?\s+a\s+actualizar|hay\s+actualizaciones|instala(?:r)?\s+(?:las\s+)?actualizaciones|update\s+(?:my\s+)?apps)\b/,
+    action: "update_apps",
+    label: "ayudar a actualizar apps",
+  },
 ];
 
 export function detectDesktopCommand(text: string): DesktopCommand | null {

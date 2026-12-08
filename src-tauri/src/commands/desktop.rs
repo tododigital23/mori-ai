@@ -359,7 +359,153 @@ end try"#,
             )?;
             Ok("Cambio el modo claro/oscuro.".into())
         }
+        // Open macOS Software Update (System Settings)
+        "open_software_update" | "software_update" | "actualizacion_sistema" => {
+            open_software_update()?;
+            Ok("Abro Actualización de Software.".into())
+        }
+        // Mac App Store → Updates
+        "open_app_store_updates" | "app_store_updates" | "actualizaciones_app_store" => {
+            open_app_store_updates()?;
+            Ok("Abro actualizaciones de la App Store.".into())
+        }
+        // Open both update UIs + report Homebrew outdated (does not upgrade yet)
+        "update_apps" | "actualizar_apps" | "ayudar_actualizar" => {
+            open_software_update()?;
+            let _ = open_app_store_updates();
+            let brew = brew_outdated_summary();
+            Ok(format!(
+                "Abrí Actualización de Software y la App Store. {brew}"
+            ))
+        }
+        // Homebrew: brew update && brew upgrade (user must ask explicitly)
+        "brew_upgrade" | "actualizar_brew" | "upgrade_brew" => brew_upgrade(),
+        "brew_outdated" | "brew_pendientes" => Ok(brew_outdated_summary()),
         _ => Err(format!("Acción de escritorio desconocida: {action}")),
+    }
+}
+
+fn open_software_update() -> Result<(), String> {
+    // Sequoia / Sonoma System Settings deep link, then legacy fallbacks
+    let attempts = [
+        "x-apple.systempreferences:com.apple.Software-Update-Settings.extension",
+        "x-apple.systempreferences:com.apple.preferences.softwareupdate",
+        "/System/Library/PreferencePanes/SoftwareUpdate.prefPane",
+    ];
+    for target in attempts {
+        let ok = Command::new("open")
+            .arg(target)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return Ok(());
+        }
+    }
+    // Last resort: list available updates in Terminal-less path
+    let _ = Command::new("open")
+        .args(["-b", "com.apple.systempreferences"])
+        .status();
+    Ok(())
+}
+
+fn open_app_store_updates() -> Result<(), String> {
+    let ok = Command::new("open")
+        .arg("macappstore://showUpdatesPage")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        return Ok(());
+    }
+    let _ = Command::new("open").args(["-a", "App Store"]).status();
+    Ok(())
+}
+
+fn brew_bin() -> Option<String> {
+    for candidate in [
+        "/opt/homebrew/bin/brew",
+        "/usr/local/bin/brew",
+        "brew",
+    ] {
+        let status = Command::new(candidate).arg("--version").output();
+        if let Ok(out) = status {
+            if out.status.success() {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn brew_outdated_summary() -> String {
+    let Some(brew) = brew_bin() else {
+        return "No veo Homebrew; usa la App Store o Actualización de Software para el resto.".into();
+    };
+    let _ = Command::new(&brew).args(["update", "--quiet"]).output();
+    let out = Command::new(&brew)
+        .args(["outdated", "--quiet"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let list = String::from_utf8_lossy(&o.stdout);
+            let names: Vec<&str> = list
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if names.is_empty() {
+                "Homebrew: no hay paquetes pendientes.".into()
+            } else {
+                let preview: Vec<&str> = names.iter().copied().take(8).collect();
+                format!(
+                    "Homebrew: {} pendiente(s) ({}{}). Di “actualiza brew” para actualizarlos.",
+                    names.len(),
+                    preview.join(", "),
+                    if names.len() > 8 { "…" } else { "" }
+                )
+            }
+        }
+        _ => "No pude consultar Homebrew ahora.".into(),
+    }
+}
+
+fn brew_upgrade() -> Result<String, String> {
+    let brew = brew_bin().ok_or_else(|| {
+        "No encontré Homebrew. Instálalo o actualiza desde la App Store.".to_string()
+    })?;
+    let update = Command::new(&brew)
+        .args(["update"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !update.status.success() {
+        let err = String::from_utf8_lossy(&update.stderr);
+        return Err(format!(
+            "brew update falló: {}",
+            err.chars().take(200).collect::<String>()
+        ));
+    }
+    let upgrade = Command::new(&brew)
+        .args(["upgrade"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&upgrade.stdout);
+    let stderr = String::from_utf8_lossy(&upgrade.stderr);
+    if upgrade.status.success() {
+        let line = stdout
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("Listo.");
+        Ok(format!(
+            "Homebrew actualizado. {}",
+            line.chars().take(180).collect::<String>()
+        ))
+    } else {
+        Err(format!(
+            "brew upgrade falló: {}",
+            stderr.chars().take(240).collect::<String>()
+        ))
     }
 }
 

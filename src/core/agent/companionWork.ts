@@ -301,9 +301,17 @@ export async function runCompanionWork(
     }
 
     if (cmd.type === "desktop" && !cmd.confirm) {
-      await say(`${cmd.label}.`);
-      await invoke("desktop_action", { action: cmd.action });
-      await flashIslandOk("Listo");
+      const result = await invoke<string>("desktop_action", {
+        action: cmd.action,
+      });
+      await flashIslandOk(
+        cmd.action.includes("brew")
+          ? "Brew"
+          : cmd.action.includes("update")
+            ? "Apps"
+            : "Listo",
+      );
+      await say(result || `${cmd.label}.`);
       return true;
     }
 
