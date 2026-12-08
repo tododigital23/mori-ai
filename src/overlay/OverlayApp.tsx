@@ -26,12 +26,13 @@ async function openExtended() {
     await emit("mori://expanded");
   } catch (err) {
     console.error("show_main_window", err);
-    // Retry once — companion park can race with first show
     try {
       await invoke("show_main_window");
       await emit("mori://expanded");
     } catch (err2) {
       console.error("show_main_window.retry", err2);
+      // Don't leave island expanded with mic dead
+      await emit("mori://island-companion");
     }
   }
 }
@@ -320,9 +321,10 @@ export default function OverlayApp() {
         if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
           return;
         }
-        // Only if mic died — resumeListening here restarted native STT and blinked UI
         if (cfgRef.current && !voiceEngine.isAlwaysOn()) {
           void voiceEngine.startAlwaysOn(cfgRef.current).then(() => setState("listening"));
+        } else if (voiceEngine.isAlwaysOn()) {
+          voiceEngine.resumeListening();
         }
       }),
     ];
@@ -339,11 +341,12 @@ export default function OverlayApp() {
       if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
         return;
       }
-      // Only reclaim if mic died — never resumeListening every tick (flicker)
       if (cfgRef.current && !voiceEngine.isAlwaysOn()) {
         void voiceEngine.startAlwaysOn(cfgRef.current).catch(() => undefined);
+      } else if (voiceEngine.isAlwaysOn()) {
+        voiceEngine.resumeListening();
       }
-    }, 8000);
+    }, 10000);
 
     return () => {
       window.clearInterval(keep);

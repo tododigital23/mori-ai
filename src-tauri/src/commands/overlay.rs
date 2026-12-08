@@ -76,8 +76,6 @@ pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
 
 pub fn park_main_window(app: &AppHandle) -> Result<(), String> {
     set_companion(true);
-    // Hide Dock tile while island-only — stops bounce/flicker from host show()
-    set_activation_policy_accessory();
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.set_decorations(false);
         let _ = main.set_skip_taskbar(true);
@@ -89,10 +87,7 @@ pub fn park_main_window(app: &AppHandle) -> Result<(), String> {
             .set_position(tauri::LogicalPosition::new(-4000.0, -4000.0))
             .map_err(|e| e.to_string())?;
         let _ = main.set_ignore_cursor_events(true);
-        // Only show once if needed — repeated show() bounced the Dock
-        if !main.is_visible().unwrap_or(false) {
-            main.show().map_err(|e| e.to_string())?;
-        }
+        main.show().map_err(|e| e.to_string())?;
         apply_companion_chrome(&main);
         if let Ok(overlay) = get_overlay(app) {
             let _ = place_island_on_menu_bar(&overlay);
@@ -198,7 +193,6 @@ pub fn mic_host_health(app: AppHandle) -> Result<MicHostHealth, String> {
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     set_companion(false);
-    set_activation_policy_regular();
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.set_ignore_cursor_events(false);
         let _ = main.set_decorations(true);
@@ -214,12 +208,14 @@ pub fn show_main_window(app: AppHandle) -> Result<(), String> {
         let _ = main.set_focus();
         #[cfg(target_os = "macos")]
         {
+            activate_app_front();
             match main.ns_window() {
                 Ok(ptr) if !ptr.is_null() => unsafe {
                     let ns = &*(ptr as *const objc2_app_kit::NSWindow);
                     ns.setAlphaValue(1.0);
                     ns.setIgnoresMouseEvents(false);
                     ns.makeKeyAndOrderFront(None);
+                    ns.orderFrontRegardless();
                 },
                 _ => {}
             }
@@ -649,32 +645,19 @@ fn apply_companion_chrome(win: &WebviewWindow) {
 }
 
 #[cfg(target_os = "macos")]
-fn set_activation_policy_accessory() {
+fn activate_app_front() {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use objc2_app_kit::NSApplication;
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
     let app = NSApplication::sharedApplication(mtm);
-    let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-}
-
-#[cfg(target_os = "macos")]
-fn set_activation_policy_regular() {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    let app = NSApplication::sharedApplication(mtm);
-    let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    // Bring MORI forward so extended mode isn't stuck behind other apps
+    app.activate();
 }
 
 #[cfg(not(target_os = "macos"))]
-fn set_activation_policy_accessory() {}
-
-#[cfg(not(target_os = "macos"))]
-fn set_activation_policy_regular() {}
+fn activate_app_front() {}
 
 fn set_window_alpha(win: &WebviewWindow, alpha: f64) {
     #[cfg(target_os = "macos")]

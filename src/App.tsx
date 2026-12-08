@@ -228,20 +228,22 @@ export default function App() {
       // Fully asleep — never reclaim the mic
       if (!activeRef.current || !voiceEngine.isArmed()) return;
       if (voiceEngine.isRemoteHost()) {
-        // Soft keepalive — avoid wake_for_work every tick (Dock/island flicker)
         if (!busyRef.current && activeRef.current) {
           void emit("mori://mic-keepalive");
         }
+        // Occasional host warm — not every tick
+        void invoke("wake_for_work").catch(() => undefined);
         return;
       }
       if (!configRef.current.autoListen) return;
-      // Only restart if mic died — periodic resumeListening blinked Dock/island
       if (!voiceEngine.isAlwaysOn()) {
         void voiceEngine.startAlwaysOn(configRef.current).catch(() => undefined);
+      } else if (!voiceEngine.isSpeaking() && !voiceEngine.isHandling()) {
+        voiceEngine.resumeListening();
       }
     };
 
-    const id = window.setInterval(revive, 8000);
+    const id = window.setInterval(revive, 10000);
 
     const unsubs = [
       listen<string>("mori://user-transcript", (e) => {

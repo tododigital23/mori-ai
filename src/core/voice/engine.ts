@@ -16,7 +16,7 @@ import {
   remoteSpeak,
   remoteSpeakStop,
 } from "./remoteHost";
-import { NativeSpeechSession, nativeSpeechAvailable } from "./nativeSpeech";
+import { NativeSpeechSession } from "./nativeSpeech";
 import { cleanTranscript } from "./transcriptFilter";
 
 export type VoiceListener = {
@@ -88,9 +88,10 @@ export class VoiceEngine {
     this.listeners = { ...this.listeners, ...listeners };
   }
 
-  usesNativeSpeech(config?: MoriConfig | null) {
-    const cfg = config || this.config;
-    return cfg?.voiceBackend === "local" && nativeSpeechAvailable();
+  usesNativeSpeech(_config?: MoriConfig | null) {
+    // WebKit dictation is flaky in Tauri WKWebView (silent fails / no reply).
+    // Always use MediaRecorder VAD so voice responds reliably.
+    return false;
   }
 
   isArmed() {

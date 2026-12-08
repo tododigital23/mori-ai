@@ -94,12 +94,7 @@ export class LocalAiProvider implements AiProvider {
     config: MoriConfig,
     req: TranscribeRequest,
   ): Promise<string> {
-    const url = (config.localSttUrl || "").trim();
-    if (!url) {
-      throw new Error(
-        "STT local: usa el dictado del sistema (ya activo en modo local) o configura localSttUrl (FunASR/Xiaozhi).",
-      );
-    }
+    const localUrl = (config.localSttUrl || "").trim();
     const form = new FormData();
     const ext = req.mime.includes("mp4")
       ? "mp4"
@@ -109,17 +104,46 @@ export class LocalAiProvider implements AiProvider {
     form.append("file", req.blob, `speech.${ext}`);
     form.append("model", "whisper-1");
     form.append("language", req.language || "es");
-    const res = await fetch(url.replace(/\/$/, ""), {
-      method: "POST",
-      body: form,
-      signal: req.signal,
-    });
-    if (!res.ok) {
-      const t = await res.text().catch(() => "");
-      throw new Error(`STT local ${res.status}: ${t.slice(0, 160)}`);
+
+    // Prefer FunASR/Xiaozhi HTTP STT when configured
+    if (localUrl) {
+      const res = await fetch(localUrl.replace(/\/$/, ""), {
+        method: "POST",
+        body: form,
+        signal: req.signal,
+      });
+      if (!res.ok) {
+        const t = await res.text().catch(() => "");
+        throw new Error(`STT local ${res.status}: ${t.slice(0, 160)}`);
+      }
+      const json = await res.json();
+      return (json.text || "").trim();
     }
-    const json = await res.json();
-    return (json.text || "").trim();
+
+    // Reliable path: OpenAI Whisper if user has a key (LLM can stay local)
+    const key = (config.apiKey || "").trim();
+    if (key) {
+      const base = (config.baseUrl || "https://api.openai.com/v1").replace(
+        /\/$/,
+        "",
+      );
+      const res = await fetch(`${base}/audio/transcriptions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+        body: form,
+        signal: req.signal,
+      });
+      if (!res.ok) {
+        const t = await res.text().catch(() => "");
+        throw new Error(`STT ${res.status}: ${t.slice(0, 160)}`);
+      }
+      const json = await res.json();
+      return (json.text || "").trim();
+    }
+
+    throw new Error(
+      "Para escucharte: pon API key, o STT local (FunASR) en Ajustes → Voz local.",
+    );
   }
 
   async vision(_config: MoriConfig, _req: VisionRequest): Promise<string> {
