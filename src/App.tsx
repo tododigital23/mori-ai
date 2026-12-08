@@ -622,6 +622,19 @@ export default function App() {
     text: string,
     opts?: { source?: "voice" | "typed" },
   ) {
+    try {
+      await handleUserTextInner(text, opts);
+    } catch (err) {
+      agentLog("main.turn.err", (err as Error).message || String(err));
+      notify(assistantName(configRef.current), (err as Error).message || "Error", "error");
+      voiceEngine.resumeListening();
+    }
+  }
+
+  async function handleUserTextInner(
+    text: string,
+    opts?: { source?: "voice" | "typed" },
+  ) {
     if (!text.trim()) {
       voiceEngine.resumeListening();
       return;
@@ -641,16 +654,9 @@ export default function App() {
     // Instant dictionary fix (no network) — enough for move/open/wake
     let trimmed = correctWithDictionary(text, cfg).text.trim();
     if (!trimmed) {
+      agentLog("main.drop.empty-after-dict", text.slice(0, 80));
       voiceEngine.resumeListening();
       return;
-    }
-
-    if (fromVoice) {
-      agentLog("main.heard", {
-        raw: text.slice(0, 120),
-        trimmed: trimmed.slice(0, 120),
-        active: activeRef.current,
-      });
     }
 
     // Sleep with mic off — voice wake is impossible; ignore any stray transcripts
@@ -671,6 +677,18 @@ export default function App() {
       cmd = parseVoiceCommand(withoutName, cfg);
     }
 
+    if (fromVoice) {
+      agentLog("main.heard", {
+        raw: text.slice(0, 120),
+        trimmed: trimmed.slice(0, 120),
+        withoutName: withoutName.slice(0, 120),
+        named,
+        intent,
+        cmd,
+        active: activeRef.current,
+      });
+    }
+
     // Voice noise / Whisper hallucinations → do not start a conversation
     if (
       fromVoice &&
@@ -678,6 +696,7 @@ export default function App() {
       cmd.type === "none" &&
       !looksLikeIntentionalSpeech(withoutName || trimmed)
     ) {
+      agentLog("main.drop.noise", withoutName.slice(0, 80));
       voiceEngine.resumeListening();
       return;
     }
@@ -909,6 +928,10 @@ export default function App() {
       (cmd.type === "open" ||
         /borra|elimina|olvida|envia|paga|desinstala/i.test(trimmed))
     ) {
+      agentLog("main.clarify.block", {
+        cmd,
+        question: clarifyQuestion.slice(0, 120),
+      });
       pendingConfirmRef.current =
         cmd.type === "open"
           ? {
@@ -983,35 +1006,72 @@ export default function App() {
 
     // ── Agent fast-path (no GPT): open / type / paste / reminders ──
     // Opening apps does NOT need Accesibilidad. Typing/paste does.
+    // Invoke FIRST (log in Rust too) — never wait on TTS before open/quit.
     if (cmd.type === "open") {
       voiceEngine.pauseListening();
-      speakThen(`Abro ${cmd.label}.`, trimmed, async () => {
+      agentLog("main.open.start", { target: cmd.target, label: cmd.label });
+      try {
         await invoke("open_external", { target: cmd.target });
-      });
+        agentLog("main.open.ok", cmd.target);
+        void pushAssistantReply(`Abro ${cmd.label}.`, trimmed);
+        void emit("mori://island-status", `Abro ${cmd.label}`.slice(0, 42));
+      } catch (err) {
+        agentLog("main.open.err", (err as Error).message);
+        notify(assistantName(cfg), (err as Error).message, "error");
+        void pushAssistantReply(`No pude abrir ${cmd.label}.`, trimmed);
+      } finally {
+        window.setTimeout(() => {
+          if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
+        }, 800);
+      }
       return;
     }
 
     if (cmd.type === "web_search") {
       voiceEngine.pauseListening();
-      speakThen(`Busco “${cmd.query}” en ${cmd.browser}.`, trimmed, async () => {
+      agentLog("main.search.start", { query: cmd.query, browser: cmd.browser });
+      try {
         try {
           await invoke("open_url_in_app", { app: cmd.browser, url: cmd.url });
         } catch {
           await invoke("open_external", { target: cmd.url });
         }
-      });
+        agentLog("main.search.ok", cmd.query);
+        void pushAssistantReply(
+          `Busco “${cmd.query}” en ${cmd.browser}.`,
+          trimmed,
+        );
+      } catch (err) {
+        agentLog("main.search.err", (err as Error).message);
+        notify(assistantName(cfg), (err as Error).message, "error");
+      } finally {
+        window.setTimeout(() => {
+          if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
+        }, 800);
+      }
       return;
     }
 
     if (cmd.type === "quit") {
       voiceEngine.pauseListening();
-      speakThen(`Cierro ${cmd.label}.`, trimmed, async () => {
-        try {
-          await invoke("quit_app", { name: cmd.target });
-        } catch {
-          // Often already closed; ignore helper-process false errors
-        }
-      });
+      agentLog("main.quit.start", { target: cmd.target, label: cmd.label });
+      try {
+        const result = await invoke<string>("quit_app", { name: cmd.target });
+        agentLog("main.quit.ok", result || cmd.target);
+        void pushAssistantReply(
+          result?.trim() || `Cierro ${cmd.label}.`,
+          trimmed,
+        );
+        void emit("mori://island-status", `Cierro ${cmd.label}`.slice(0, 42));
+      } catch (err) {
+        // Often already closed; ignore helper-process false errors
+        agentLog("main.quit.err", (err as Error).message);
+        void pushAssistantReply(`Cierro ${cmd.label}.`, trimmed);
+      } finally {
+        window.setTimeout(() => {
+          if (!voiceEngine.isSpeaking()) voiceEngine.resumeListening();
+        }, 800);
+      }
       return;
     }
 

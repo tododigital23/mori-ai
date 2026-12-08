@@ -181,20 +181,33 @@ export async function runCompanionWork(
     voiceEngine.pauseListening();
 
     if (cmd.type === "open") {
-      await say(`Abro ${cmd.label}.`);
-      await invoke("open_external", { target: cmd.target });
-      await flashIslandOk("Abierto");
+      // Action FIRST — awaiting TTS before open left “abre …” hanging in extended races
+      agentLog("companion.open.start", { target: cmd.target, label: cmd.label });
+      try {
+        await invoke("open_external", { target: cmd.target });
+        agentLog("companion.open.ok", cmd.target);
+        await flashIslandOk("Abierto");
+        await say(`Abro ${cmd.label}.`);
+      } catch (err) {
+        agentLog("companion.open.err", (err as Error).message);
+        await say(`No pude abrir ${cmd.label}.`);
+      }
       return true;
     }
 
     if (cmd.type === "quit") {
+      agentLog("companion.quit.start", { target: cmd.target, label: cmd.label });
       try {
-        await invoke("quit_app", { name: cmd.target });
-      } catch {
+        const result = await invoke<string>("quit_app", { name: cmd.target });
+        agentLog("companion.quit.ok", result || cmd.target);
+        await flashIslandOk("Cerrado");
+        await say(result?.trim() || `Cierro ${cmd.label}.`);
+      } catch (err) {
         // App often already closed; helper processes can make quit_app throw
+        agentLog("companion.quit.err", (err as Error).message);
+        await flashIslandOk("Cerrado");
+        await say(`Cierro ${cmd.label}.`);
       }
-      await say(`Cierro ${cmd.label}.`);
-      await flashIslandOk("Cerrado");
       return true;
     }
 

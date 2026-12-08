@@ -2,16 +2,21 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use super::config::agent_log;
+
 /// Quit one or more macOS apps. Soft quit then force-kill — works for most apps.
 #[tauri::command]
 pub fn quit_app(name: String) -> Result<String, String> {
     let raw = name.trim();
+    agent_log("native.quit.start", raw);
     if raw.is_empty() {
+        agent_log("native.quit.err", "empty name");
         return Err("No me dijiste qué app cerrar".into());
     }
 
     let apps = expand_app_list(raw);
     if apps.is_empty() {
+        agent_log("native.quit.err", &format!("unrecognized:{raw}"));
         return Err("No reconocí la app a cerrar".into());
     }
 
@@ -30,23 +35,28 @@ pub fn quit_app(name: String) -> Result<String, String> {
     if !closed.is_empty() {
         let list = closed.join(" y ");
         if failed.is_empty() {
-            return Ok(format!("Listo, cierro {list}."));
+            let msg = format!("Listo, cierro {list}.");
+            agent_log("native.quit.ok", &msg);
+            return Ok(msg);
         }
-        return Ok(format!(
-            "Cierro {list}. Problemas: {}",
-            failed.join("; ")
-        ));
+        let msg = format!("Cierro {list}. Problemas: {}", failed.join("; "));
+        agent_log("native.quit.partial", &msg);
+        return Ok(msg);
     }
 
     if !missing.is_empty() && failed.is_empty() {
-        return Ok(format!("{} no estaba abierto.", missing.join(" / ")));
+        let msg = format!("{} no estaba abierto.", missing.join(" / "));
+        agent_log("native.quit.missing", &msg);
+        return Ok(msg);
     }
 
-    Err(format!(
+    let err = format!(
         "No pude cerrar {}. Revisa Automatización para MORI AI. ({})",
         apps.join(" / "),
         failed.join("; ")
-    ))
+    );
+    agent_log("native.quit.err", &err);
+    Err(err)
 }
 
 enum QuitResult {
@@ -335,7 +345,9 @@ pub fn open_url_in_app(app: String, url: String) -> Result<String, String> {
 #[tauri::command]
 pub fn open_external(target: String) -> Result<(), String> {
     let t = target.trim();
+    agent_log("native.open.start", t);
     if t.is_empty() {
+        agent_log("native.open.err", "empty target");
         return Err("Objetivo vacío".into());
     }
 
@@ -345,9 +357,12 @@ pub fn open_external(target: String) -> Result<(), String> {
             .status()
             .map_err(|e| e.to_string())?;
         return if status.success() {
+            agent_log("native.open.ok", t);
             Ok(())
         } else {
-            Err(format!("No pude abrir la URL: {t}"))
+            let err = format!("No pude abrir la URL: {t}");
+            agent_log("native.open.err", &err);
+            Err(err)
         };
     }
 
@@ -357,8 +372,10 @@ pub fn open_external(target: String) -> Result<(), String> {
             .status()
             .map_err(|e| e.to_string())?;
         return if status.success() {
+            agent_log("native.open.ok", "Safari");
             Ok(())
         } else {
+            agent_log("native.open.err", "browser");
             Err("No pude abrir el navegador".into())
         };
     }
@@ -370,12 +387,16 @@ fn open_or_focus_app(name: &str) -> Result<(), String> {
     let status = Command::new("open")
         .args(["-a", name])
         .status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            let msg = e.to_string();
+            agent_log("native.open.err", &format!("{name}: {msg}"));
+            msg
+        })?;
 
     if !status.success() {
-        return Err(format!(
-            "No encontré la app “{name}”. ¿Está instalada?"
-        ));
+        let err = format!("No encontré la app “{name}”. ¿Está instalada?");
+        agent_log("native.open.err", &err);
+        return Err(err);
     }
 
     let script = format!(
@@ -383,7 +404,7 @@ fn open_or_focus_app(name: &str) -> Result<(), String> {
         escape_applescript(name)
     );
     let _ = Command::new("osascript").args(["-e", &script]).spawn();
-
+    agent_log("native.open.ok", name);
     Ok(())
 }
 

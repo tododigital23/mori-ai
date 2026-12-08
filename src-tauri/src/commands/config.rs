@@ -28,6 +28,27 @@ pub fn get_config_path() -> Result<String, String> {
 /// Debug trail for voice → agent (written to ~/.mori/agent.log).
 #[tauri::command]
 pub fn append_agent_log(line: String) -> Result<(), String> {
+    write_agent_log_line(&line)
+}
+
+/// Native-side log helper (open/quit failures must show even if JS dies).
+pub fn agent_log(scope: &str, detail: &str) {
+    let ts = iso_now();
+    let line = format!("[{ts}] {scope} {detail}");
+    let _ = write_agent_log_line(&line);
+}
+
+fn iso_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Compact UTC stamp — good enough for correlating with JS ISO lines
+    format!("native:{secs}")
+}
+
+fn write_agent_log_line(line: &str) -> Result<(), String> {
     let dir = ensure_mori_dir_sync()?;
     let path = dir.join("agent.log");
     use std::io::Write;
