@@ -18,6 +18,11 @@ import {
 } from "../src/core/agent/tools.ts";
 import { DEFAULT_CONFIG } from "../src/core/types.ts";
 import { isAddressedToAssistant } from "../src/core/voice/intelligence/intent.ts";
+import {
+  containsWakeCoaching,
+  stripWakeCoaching,
+  toSpokenText,
+} from "../src/core/voice/customVoice.ts";
 
 let failed = 0;
 
@@ -92,9 +97,80 @@ assert(
   "duerme mid-sentence ≠ sleep",
 );
 assert(parseVoiceCommand("desactiva", cfg).type === "deactivate", "bare desactiva");
+assert(parseVoiceCommand("duerme", cfg).type === "deactivate", "bare duerme sleeps");
 assert(
   parseVoiceCommand("noelia duerme", cfg).type === "deactivate",
   "name + duerme sleeps",
+);
+
+// Spoken wake-coaching must never reach TTS
+assert(
+  containsWakeCoaching("Me voy a dormir. Pulsa Activar cuando me necesites."),
+  "detect Pulsa Activar nag",
+);
+assert(
+  containsWakeCoaching('Durmiendo. Di "Noe activa" para despertarme.'),
+  "detect Di Noe activa nag",
+);
+assert(containsWakeCoaching("Say noe activate to wake me."), "detect noe activate");
+assert(
+  stripWakeCoaching("Vale. Pulsa Activar cuando me necesites.") === "Vale.",
+  "strip keeps Vale, drops Activar sentence",
+);
+assert(
+  toSpokenText("Me duermo. Di Noe activa.") === "Me duermo.",
+  "toSpokenText drops Di Noe activa",
+);
+assert(
+  toSpokenText("Pulsa Activar para despertarme.") === "",
+  "pure wake nag → silent TTS",
+);
+assert(
+  !containsWakeCoaching("Aquí estoy. Te escucho."),
+  "wake greeting is not coaching",
+);
+assert(
+  !containsWakeCoaching("Hola, soy Noelia. Dime."),
+  "intro Dime. is not coaching",
+);
+
+// Hardcoded sleep nags must stay gone from sources
+const appSrc = readFileSync(
+  resolve(import.meta.dirname, "../src/App.tsx"),
+  "utf8",
+);
+const companionSrc = readFileSync(
+  resolve(import.meta.dirname, "../src/core/agent/companionWork.ts"),
+  "utf8",
+);
+const voiceUiSrc = readFileSync(
+  resolve(import.meta.dirname, "../src/ui/VoiceControls.tsx"),
+  "utf8",
+);
+assert(
+  !/\b(speak|say|notify)\s*\([^)]*Pulsa Activar/i.test(appSrc) &&
+    !/\b(speak|say|notify)\s*\([^)]*Pulsa Activar/i.test(companionSrc),
+  "no speak/say/notify Pulsa Activar",
+);
+assert(
+  !/\b(speak|say|notify)\s*\([^)]*para despertarme/i.test(appSrc) &&
+    !/\b(speak|say|notify)\s*\([^)]*para despertarme/i.test(companionSrc),
+  "no speak/say/notify para despertarme",
+);
+assert(
+  !/me duermo|me voy a dormir/i.test(
+    appSrc.match(/sleepAssistant[\s\S]{0,400}/)?.[0] || "",
+  ),
+  "sleepAssistant body has no sleep spoken line",
+);
+assert(!/pulsa Activar/i.test(voiceUiSrc), "VoiceControls status has no pulsa Activar");
+assert(
+  /Silent on purpose|never say/i.test(appSrc),
+  "sleepAssistant stays silent on purpose",
+);
+assert(
+  /Silent sleep|stopSpeaking/i.test(companionSrc),
+  "companion deactivate silent",
 );
 
 assert(cfg.autoListen === true, "autoListen default ON");

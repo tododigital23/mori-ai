@@ -2,6 +2,7 @@ import type { MoriConfig } from "../types";
 import { buildSystemPrompt } from "./personality";
 import { resolveModelForTask } from "./models";
 import { getAiProvider } from "./provider";
+import { containsWakeCoaching } from "../voice/customVoice";
 
 export type RealtimeHandlers = {
   onTranscript?: (text: string, role: "user" | "assistant") => void;
@@ -28,6 +29,8 @@ export class RealtimeVoiceSession {
   private handlers: RealtimeHandlers = {};
   private active = false;
   private assistantBuf = "";
+  /** Sticky: once wake coaching is heard, drop the rest of this reply's audio. */
+  private blockWakeNag = false;
 
   setHandlers(h: RealtimeHandlers) {
     this.handlers = { ...this.handlers, ...h };
@@ -166,7 +169,23 @@ export class RealtimeVoiceSession {
 
   interrupt() {
     this.send({ type: "response.cancel" });
+    // Drop any queued PCM so a cancelled wake-nag cannot keep playing
+    try {
+      void this.playCtx?.close();
+    } catch {
+      // ignore
+    }
+    this.playCtx = null;
+    this.playTime = 0;
     this.handlers.onSpeakingChange?.(false);
+  }
+
+  /** Cancel mid-reply if the model starts coaching Activar / wake words. */
+  private guardWakeCoaching() {
+    if (this.blockWakeNag || !containsWakeCoaching(this.assistantBuf)) return;
+    this.blockWakeNag = true;
+    this.assistantBuf = "";
+    this.interrupt();
   }
 
   private send(obj: Record<string, unknown>) {
@@ -197,16 +216,24 @@ export class RealtimeVoiceSession {
       if (transcript) this.handlers.onTranscript?.(transcript, "user");
     }
 
-    if (type === "response.output_text.delta" || type === "response.text.delta") {
+    if (
+      type === "response.output_text.delta" ||
+      type === "response.text.delta" ||
+      type === "response.audio_transcript.delta" ||
+      type === "response.output_audio_transcript.delta"
+    ) {
       const delta = String(ev.delta || "");
       this.assistantBuf += delta;
       this.handlers.onAssistantTextDelta?.(delta);
+      this.guardWakeCoaching();
     }
 
     if (
       type === "response.output_audio.delta" ||
       type === "response.audio.delta"
     ) {
+      // Already cancelled for wake coaching — do not keep playing the nag
+      if (this.blockWakeNag) return;
       const b64 = String(ev.delta || "");
       if (b64) {
         this.handlers.onSpeakingChange?.(true);
@@ -219,10 +246,11 @@ export class RealtimeVoiceSession {
       type === "response.output_audio.done" ||
       type === "response.audio.done"
     ) {
-      if (this.assistantBuf.trim()) {
+      if (this.assistantBuf.trim() && !this.blockWakeNag) {
         this.handlers.onTranscript?.(this.assistantBuf.trim(), "assistant");
-        this.assistantBuf = "";
       }
+      this.assistantBuf = "";
+      this.blockWakeNag = false;
       this.handlers.onSpeakingChange?.(false);
     }
   }

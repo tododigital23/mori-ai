@@ -73,7 +73,7 @@ export async function runCompanionWork(
   }
   if (cmd.type === "deactivate") {
     try {
-      // Silent sleep — never coach “di Noe activa / Pulsa Activar”
+      // Silent sleep — never coach wake / Activar out loud
       voiceEngine.stopSpeaking();
       await flashIslandOk("Dormida");
       await emit("mori://assistant-active", false);

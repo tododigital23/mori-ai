@@ -282,7 +282,7 @@ const ACTIVATE_WORDS =
 
 /**
  * Sleep only on clear intent — NOT bare "apaga/duerme/calla" in any sentence
- * (that was putting her to sleep mid-chat and nagging “Pulsa Activar…”).
+ * (that was putting her to sleep mid-chat and speaking a wake reminder).
  */
 export function isDeactivateCommand(text: string, config: MoriConfig): boolean {
   const lower = normalize(text);
@@ -291,7 +291,7 @@ export function isDeactivateCommand(text: string, config: MoriConfig): boolean {
 
   // Bare sleep verbs (short, whole utterance)
   if (
-    /^(desactiva(?:te|rme|rte|r)?|desactivate|desativate|deactivate|apagate|callate|duermete|standby|a\s+dormir|vete\s+a\s+dormir|modo\s+sue[nñ]o)$/.test(
+    /^(desactiva(?:te|rme|rte|r)?|desactivate|desativate|deactivate|apagate|apaga(?:te)?|calla(?:te)?|duerme(?:te)?|descansa|standby|a\s+dormir|vete\s+a\s+dormir|modo\s+sue[nñ]o)$/.test(
       lower,
     )
   ) {

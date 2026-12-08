@@ -468,7 +468,7 @@ export default function App() {
     void emit("mori://avatar-state", "idle");
     void emit("mori://assistant-active", false);
     notify(n, "Durmiendo.", "info");
-    // Silent on purpose — never say “di Noe activa / Pulsa Activar…”
+    // Silent on purpose — never coach wake / Activar out loud
     voiceEngine.stopSpeaking();
     voiceEngine.sleepFully();
     void emit("mori://mic-stop");
