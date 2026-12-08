@@ -67,6 +67,13 @@ function migrate(saved: Partial<MoriConfig> | undefined): MoriConfig {
   if (typeof merged.allowCloudChat !== "boolean") {
     merged.allowCloudChat = false;
   }
+  if (merged.voiceBackend !== "cloud" && merged.voiceBackend !== "local") {
+    // Prefer local when no API key (Troko / Xiaozhi-style)
+    merged.voiceBackend = merged.apiKey ? "cloud" : "local";
+  }
+  if (!merged.localLlmUrl) merged.localLlmUrl = DEFAULT_CONFIG.localLlmUrl;
+  if (!merged.localLlmModel) merged.localLlmModel = DEFAULT_CONFIG.localLlmModel;
+  if (typeof merged.localSttUrl !== "string") merged.localSttUrl = "";
   if (
     !merged.avatarStyle ||
     !["girl", "boy", "emoji", "orb", "robot", "custom"].includes(merged.avatarStyle)

@@ -3,11 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { runCompanionWork } from "../core/agent/companionWork";
+import { syncAiProvider } from "../core/ai/provider";
 import { realtimeVoice } from "../core/ai/realtime";
 import { agentLog } from "../core/debugLog";
 import type { AvatarState, MoriConfig } from "../core/types";
 import { voiceEngine } from "../core/voice/engine";
 import "../styles/theme.css";
+
+function applyOverlayConfig(cfg: MoriConfig) {
+  syncAiProvider(cfg);
+  return cfg;
+}
 
 async function openExtended() {
   try {
@@ -214,7 +220,7 @@ export default function OverlayApp() {
       listen<MoriConfig>("mori://mic-start", async (e) => {
         if (!assistantActiveRef.current) return;
         expandedRef.current = false;
-        cfgRef.current = e.payload;
+        cfgRef.current = applyOverlayConfig(e.payload);
         try {
           voiceEngine.arm();
           await realtimeVoice.stop().catch(() => undefined);
@@ -225,7 +231,7 @@ export default function OverlayApp() {
         }
       }),
       listen<MoriConfig>("mori://realtime-start", async (e) => {
-        cfgRef.current = e.payload;
+        cfgRef.current = applyOverlayConfig(e.payload);
         try {
           voiceEngine.stopAlwaysOn();
           realtimeVoice.setHandlers({
@@ -265,13 +271,13 @@ export default function OverlayApp() {
       }),
       listen<MoriConfig>("mori://mic-force", async (e) => {
         if (!assistantActiveRef.current) return;
-        cfgRef.current = e.payload;
+        cfgRef.current = applyOverlayConfig(e.payload);
         voiceEngine.arm();
         voiceEngine.forceWakeWordListen(e.payload);
         setState("listening");
       }),
       listen<MoriConfig>("mori://mic-config", async (e) => {
-        cfgRef.current = e.payload;
+        cfgRef.current = applyOverlayConfig(e.payload);
         if (!e.payload || !assistantActiveRef.current) return;
         if (!voiceEngine.isAlwaysOn()) {
           voiceEngine.arm();

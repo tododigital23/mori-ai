@@ -135,14 +135,16 @@ export async function runCompanionWork(
       agentLog("companion.fact.err", (err as Error).message);
     }
 
-    // Free chat → only if opted-in AND looks like a real question
-    const cloudOk = config.allowCloudChat === true && Boolean(config.apiKey);
+    // Free chat: local LLM (Ollama/Xiaozhi) or opted-in cloud
+    const chatOk =
+      config.voiceBackend === "local" ||
+      (config.allowCloudChat === true && Boolean(config.apiKey));
     const realQuestion =
       /\?/.test(ask) ||
       /\b(por\s+que|porque|expl[ií]ca|dime|que\s+es|qué\s+es|como\s+|cómo\s+)/i.test(
         ask,
       );
-    if (cloudOk && realQuestion && ask.split(/\s+/).length >= 3) {
+    if (chatOk && realQuestion && ask.split(/\s+/).length >= 3) {
       try {
         voiceEngine.pauseListening();
         const { runBrainTurn } = await import("../ai/brain");
@@ -163,6 +165,18 @@ export async function runCompanionWork(
         await say("Perdona, no pude responder. Prueba otra vez.");
         return true;
       }
+    }
+    if (
+      config.voiceBackend !== "local" &&
+      config.apiKey &&
+      config.allowCloudChat !== true &&
+      realQuestion
+    ) {
+      voiceEngine.pauseListening();
+      await say(
+        "Chat en la nube está desactivado. Activa voz local (Ollama) o Privacidad → chat nube.",
+      );
+      return true;
     }
     // No clear command / fact / question → stay quiet
     agentLog("companion.ignore.no-cmd", ask.slice(0, 80));

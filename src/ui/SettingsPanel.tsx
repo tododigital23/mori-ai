@@ -8,10 +8,12 @@ import type {
   MoriConfig,
   OverlayMode,
   TtsProvider,
+  VoiceBackend,
   VoiceMode,
 } from "../core/types";
 import { DEFAULT_VOICE_SOURCE } from "../core/types";
 import { MoriAvatar } from "../avatar/MoriAvatar";
+import { nativeSpeechAvailable } from "../core/voice/nativeSpeech";
 
 const AVATAR_PRESETS: Array<{ id: AvatarStyle; label: string; hint: string }> = [
   { id: "girl", label: "👩 Chica", hint: "Emoji mujer" },
@@ -48,6 +50,8 @@ export function SettingsPanel({
   );
   const [avatarSource, setAvatarSource] = useState(config.avatarImagePath || "");
   const [axOk, setAxOk] = useState<boolean | null>(null);
+  const [localNote, setLocalNote] = useState("");
+  const [localBusy, setLocalBusy] = useState(false);
   const [locLabel, setLocLabel] = useState<string>("");
 
   useEffect(() => {
@@ -641,13 +645,122 @@ export function SettingsPanel({
           className="text-xs tracking-[0.14em] uppercase"
           style={{ color: "var(--mori-cyan)", fontFamily: "var(--mori-font-display)" }}
         >
+          Voz local (estilo Xiaozhi · dentro de MORI)
+        </div>
+        <p className="text-xs leading-relaxed" style={{ color: "var(--mori-muted)" }}>
+          Dictado del Mac + Ollama (cerebro) + TTS local. El control del escritorio
+          sigue en MORI. Opcional: sidecar Docker Xiaozhi para FunASR/TTS avanzado.
+          Dictado sistema: {nativeSpeechAvailable() ? "disponible" : "no disponible"}.
+        </p>
+        <Field label="Motor de voz">
+          <select
+            className="mori-input"
+            value={config.voiceBackend || "local"}
+            onChange={(e) =>
+              onChange({ voiceBackend: e.target.value as VoiceBackend })
+            }
+          >
+            <option value="local">Local (Xiaozhi-style · recomendado)</option>
+            <option value="cloud">Nube OpenAI (STT/LLM)</option>
+          </select>
+        </Field>
+        <Field label="URL LLM local (Ollama)">
+          <input
+            className="mori-input"
+            value={config.localLlmUrl || "http://127.0.0.1:11434"}
+            onChange={(e) => onChange({ localLlmUrl: e.target.value })}
+            placeholder="http://127.0.0.1:11434"
+          />
+        </Field>
+        <Field label="Modelo Ollama">
+          <input
+            className="mori-input"
+            value={config.localLlmModel || "llama3.2"}
+            onChange={(e) => onChange({ localLlmModel: e.target.value })}
+            placeholder="llama3.2"
+          />
+        </Field>
+        <Field label="STT HTTP opcional (FunASR/Xiaozhi)">
+          <input
+            className="mori-input"
+            value={config.localSttUrl || ""}
+            onChange={(e) => onChange({ localSttUrl: e.target.value })}
+            placeholder="Vacío = dictado del sistema macOS"
+          />
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="mori-btn flex-1"
+            disabled={localBusy}
+            onClick={() => {
+              setLocalBusy(true);
+              void invoke<string>("ensure_ollama")
+                .then((msg) => {
+                  setLocalNote(msg);
+                  onNotify?.("Ollama", msg, "success");
+                })
+                .catch((err) =>
+                  onNotify?.("Ollama", (err as Error).message, "error"),
+                )
+                .finally(() => setLocalBusy(false));
+            }}
+          >
+            Arrancar Ollama
+          </button>
+          <button
+            type="button"
+            className="mori-btn flex-1"
+            disabled={localBusy}
+            onClick={() => {
+              setLocalBusy(true);
+              void invoke<string>("start_xiaozhi_sidecar")
+                .then((msg) => {
+                  setLocalNote(msg);
+                  onNotify?.("Xiaozhi", msg, "success");
+                })
+                .catch((err) =>
+                  onNotify?.("Xiaozhi", (err as Error).message, "error"),
+                )
+                .finally(() => setLocalBusy(false));
+            }}
+          >
+            Sidecar Xiaozhi
+          </button>
+          <button
+            type="button"
+            className="mori-btn"
+            disabled={localBusy}
+            onClick={() => {
+              void invoke("stop_xiaozhi_sidecar")
+                .then(() => setLocalNote("Sidecar detenido"))
+                .catch(() => undefined);
+            }}
+          >
+            Parar sidecar
+          </button>
+        </div>
+        {localNote ? (
+          <p className="text-[11px] leading-relaxed" style={{ color: "var(--mori-muted)" }}>
+            {localNote}
+          </p>
+        ) : null}
+      </div>
+
+      <div
+        className="space-y-3 rounded-2xl p-4"
+        style={{ border: "1px solid var(--mori-border)" }}
+      >
+        <div
+          className="text-xs tracking-[0.14em] uppercase"
+          style={{ color: "var(--mori-cyan)", fontFamily: "var(--mori-font-display)" }}
+        >
           Privacidad
         </div>
         <p className="text-xs leading-relaxed" style={{ color: "var(--mori-muted)" }}>
           Por defecto MORI no envía chat libre a la nube. Las órdenes del día
-          (tareas, enfoque, hábitos, ordenar escritorio, borrador de correo) y
-          la voz local siguen funcionando. El ordenado nunca borra archivos; el
-          correo nunca se envía sin que digas que sí y lo confirmes en Mail.
+          y la voz local siguen funcionando. El ordenado nunca borra; el correo
+          nunca se envía sin confirmación.
         </p>
         <label className="flex items-center gap-3 text-sm" style={{ color: "var(--mori-muted)" }}>
           <input

@@ -4,7 +4,6 @@ import type { MoriConfig } from "../types";
 import { synthesizeElevenLabs, toSpokenText } from "./customVoice";
 import { buildLexicon } from "./intelligence/correct";
 import { lexiconPromptHint } from "./intelligence/dictionary";
-import { cleanTranscript } from "./transcriptFilter";
 import { realtimeVoice } from "../ai/realtime";
 import {
   remoteConfigSync,
@@ -17,6 +16,8 @@ import {
   remoteSpeak,
   remoteSpeakStop,
 } from "./remoteHost";
+import { NativeSpeechSession, nativeSpeechAvailable } from "./nativeSpeech";
+import { cleanTranscript } from "./transcriptFilter";
 
 export type VoiceListener = {
   onAmplitude?: (value: number) => void;
@@ -79,9 +80,17 @@ export class VoiceEngine {
    * User must press Activar / hotkey / voice only while already armed.
    */
   private armed = true;
+  /** macOS / WebKit dictation when voiceBackend === "local" */
+  private nativeSpeech: NativeSpeechSession | null = null;
+  private nativeFinalCooldown = 0;
 
   setListeners(listeners: VoiceListener) {
     this.listeners = { ...this.listeners, ...listeners };
+  }
+
+  usesNativeSpeech(config?: MoriConfig | null) {
+    const cfg = config || this.config;
+    return cfg?.voiceBackend === "local" && nativeSpeechAvailable();
   }
 
   isArmed() {
@@ -187,6 +196,12 @@ export class VoiceEngine {
       this.listeners.onListeningChange?.(true);
       return;
     }
+    // Local Xiaozhi-style: system dictation inside MORI (no cloud Whisper)
+    if (this.usesNativeSpeech(config)) {
+      this.startNativeSpeech(config);
+      this.listeners.onListeningChange?.(true);
+      return;
+    }
     // Keep existing stream if healthy — reopening mid-speech killed transcription
     if (!this.stream || !this.analyser) {
       await this.ensureMic();
@@ -197,9 +212,47 @@ export class VoiceEngine {
     this.listeners.onListeningChange?.(true);
   }
 
+  private startNativeSpeech(config: MoriConfig) {
+    this.stopNativeSpeech();
+    const lang = config.replyLanguage === "en" ? "en-US" : "es-ES";
+    this.nativeSpeech = new NativeSpeechSession(lang, {
+      onTranscript: (text, isFinal) => {
+        if (!this.alwaysOn || this.ignoreInput || this.speaking || !this.armed) {
+          return;
+        }
+        if (performance.now() < this.cooldownUntil) return;
+        if (!isFinal) {
+          this.listeners.onAmplitude?.(0.35);
+          return;
+        }
+        if (performance.now() < this.nativeFinalCooldown) return;
+        const cleaned = cleanTranscript(text);
+        if (!cleaned) return;
+        this.nativeFinalCooldown = performance.now() + 700;
+        this.handling = true;
+        this.ignoreInput = true;
+        this.ignoreSince = performance.now();
+        this.listeners.onTranscript?.(cleaned);
+        if (this.unstickTimer) clearTimeout(this.unstickTimer);
+        this.unstickTimer = setTimeout(() => {
+          if (this.ignoreInput && !this.speaking) this.unstick();
+        }, 16_000);
+      },
+      onListeningChange: (v) => this.listeners.onListeningChange?.(v),
+      onError: (err) => this.listeners.onError?.(err),
+    });
+    this.nativeSpeech.start();
+  }
+
+  private stopNativeSpeech() {
+    this.nativeSpeech?.stop();
+    this.nativeSpeech = null;
+  }
+
   stopAlwaysOn() {
     this.alwaysOn = false;
     this.ignoreInput = false;
+    this.stopNativeSpeech();
     if (this.remoteHost) {
       void remoteMicStop();
       this.listeners.onListeningChange?.(false);
@@ -220,6 +273,10 @@ export class VoiceEngine {
     }
     this.ignoreInput = true;
     this.ignoreSince = performance.now();
+    if (this.nativeSpeech) {
+      this.stopNativeSpeech();
+      return;
+    }
     this.stopUtterance(false);
   }
 
@@ -239,6 +296,11 @@ export class VoiceEngine {
     }
     if (this.remoteHost) {
       void remoteMicResume();
+      this.listeners.onListeningChange?.(true);
+      return;
+    }
+    if (this.usesNativeSpeech(this.config)) {
+      if (this.config) this.startNativeSpeech(this.config);
       this.listeners.onListeningChange?.(true);
       return;
     }
@@ -281,6 +343,11 @@ export class VoiceEngine {
     this.speechMs = 0;
     if (this.remoteHost) {
       void remoteMicForceWake(this.config!);
+      this.listeners.onListeningChange?.(true);
+      return;
+    }
+    if (this.usesNativeSpeech(this.config)) {
+      if (this.config) this.startNativeSpeech(this.config);
       this.listeners.onListeningChange?.(true);
       return;
     }
@@ -862,7 +929,9 @@ export class VoiceEngine {
     blob: Blob,
     mime: string,
   ): Promise<string> {
-    if (!config.apiKey) throw new Error("API key requerida para escucharte (STT)");
+    if (config.voiceBackend !== "local" && !config.apiKey) {
+      throw new Error("API key requerida para escucharte (STT nube)");
+    }
 
     const { getAiProvider } = await import("../ai/provider");
     const name = config.assistantName || "Mori";

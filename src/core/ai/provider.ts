@@ -1,4 +1,5 @@
 import type { ChatMessage, MoriConfig } from "../types";
+import { localAiProvider } from "./localProvider";
 import { isGpt5Family, resolveModelForTask, type AiTask } from "./models";
 
 export type ChatTurn =
@@ -329,6 +330,15 @@ export function getAiProvider(): AiProvider {
 
 export function setAiProvider(provider: AiProvider) {
   activeProvider = provider;
+}
+
+/** Sync provider from MORI settings (local Xiaozhi-style vs OpenAI cloud). */
+export function syncAiProvider(config: MoriConfig) {
+  if (config.voiceBackend === "local") {
+    setAiProvider(localAiProvider);
+  } else {
+    setAiProvider(new OpenAiProvider());
+  }
 }
 
 export function toChatTurns(messages: ChatMessage[]): ChatTurn[] {

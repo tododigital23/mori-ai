@@ -24,6 +24,12 @@ export type TtsProvider = "local" | "file" | "openai" | "elevenlabs";
  */
 export type VoiceMode = "pipeline" | "realtime";
 
+/**
+ * cloud = OpenAI STT/LLM (optional).
+ * local = in-app macOS dictation + Ollama/Xiaozhi LLM + local TTS (privacy / Troko).
+ */
+export type VoiceBackend = "cloud" | "local";
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
@@ -88,6 +94,14 @@ export interface MoriConfig {
    * Day commands, facts, and local TTS still work. Opt-in for Troko privacy posture.
    */
   allowCloudChat: boolean;
+  /** cloud = OpenAI pipeline; local = dictado Mac + Ollama/Xiaozhi inside MORI */
+  voiceBackend: VoiceBackend;
+  /** Ollama or OpenAI-compatible local LLM base, e.g. http://127.0.0.1:11434 */
+  localLlmUrl: string;
+  /** Model id for local LLM (Ollama tag) */
+  localLlmModel: string;
+  /** Optional OpenAI-compatible STT URL (FunASR/Xiaozhi proxy). Empty = system dictation */
+  localSttUrl: string;
 }
 
 export const DEFAULT_CONFIG: MoriConfig = {
@@ -140,6 +154,11 @@ export const DEFAULT_CONFIG: MoriConfig = {
   voiceLlmPolish: false,
   /** Off by default — no silent cloud chat (Troko privacy). */
   allowCloudChat: false,
+  /** Default local — Xiaozhi-style stack inside MORI */
+  voiceBackend: "local",
+  localLlmUrl: "http://127.0.0.1:11434",
+  localLlmModel: "llama3.2",
+  localSttUrl: "",
 };
 
 export interface MemoryItem {

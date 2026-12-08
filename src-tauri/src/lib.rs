@@ -57,6 +57,10 @@ pub fn run() {
             commands::voice::import_voice_file,
             commands::voice::get_local_voice_path,
             commands::voice::synthesize_local_tts,
+            commands::local_voice::local_voice_status,
+            commands::local_voice::ensure_ollama,
+            commands::local_voice::start_xiaozhi_sidecar,
+            commands::local_voice::stop_xiaozhi_sidecar,
         ])
         .setup(|app| {
             let _ = commands::config::ensure_mori_dir_sync();

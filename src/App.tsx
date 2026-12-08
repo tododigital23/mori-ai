@@ -8,6 +8,7 @@ import {
   runConfirmedTool,
   type PendingToolConfirm,
 } from "./core/ai/brain";
+import { syncAiProvider } from "./core/ai/provider";
 import { realtimeVoice } from "./core/ai/realtime";
 import {
   startCompanionVoice,
@@ -167,6 +168,7 @@ export default function App() {
 
       setConfig(cfg);
       configRef.current = cfg;
+      syncAiProvider(cfg);
       if (cfg.useLiveLocation !== false) warmLocation();
       try {
         const history = await loadRecentMessages(50);
@@ -330,9 +332,11 @@ export default function App() {
     const t = window.setTimeout(() => {
       const next = { ...config };
       configRef.current = next;
+      syncAiProvider(next);
       void saveConfig(next);
       void emit("mori://avatar-look", avatarLookFromConfig(next));
       void emit("mori://name", assistantName(next));
+      void emit("mori://mic-config", next);
     }, 600);
     return () => clearTimeout(t);
   }, [ready, config]);
@@ -1128,12 +1132,13 @@ export default function App() {
     void saveMessage(userMsgBrain).catch(() => undefined);
 
     try {
-      if (configRef.current.allowCloudChat !== true) {
+      if (configRef.current.voiceBackend === "local") {
+        // Ollama / Xiaozhi local — no OpenAI key required
+      } else if (configRef.current.allowCloudChat !== true) {
         throw new Error(
-          "Chat en la nube desactivado. Actívalo en Ajustes → Privacidad, o usa órdenes del día (tarea, enfoque, escritorio…).",
+          "Chat en la nube desactivado. Usa Voz local (Ollama) o actívalo en Ajustes → Privacidad.",
         );
-      }
-      if (!configRef.current.apiKey) {
+      } else if (!configRef.current.apiKey) {
         throw new Error(
           "Falta la API key en Ajustes. Haz doble clic en el avatar para abrirlos.",
         );
