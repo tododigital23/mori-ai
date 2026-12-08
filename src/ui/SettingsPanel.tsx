@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { getLiveLocation } from "../core/info/location";
+import { getLiveLocation, requestLocationAccess } from "../core/info/location";
 import { chatModelChoices } from "../core/ai/models";
 import type {
   AvatarStyle,
@@ -53,6 +53,8 @@ export function SettingsPanel({
   const [localNote, setLocalNote] = useState("");
   const [localBusy, setLocalBusy] = useState(false);
   const [locLabel, setLocLabel] = useState<string>("");
+  const [locBusy, setLocBusy] = useState(false);
+  const [locHint, setLocHint] = useState("");
 
   useEffect(() => {
     const probe = () => {
@@ -67,6 +69,39 @@ export function SettingsPanel({
     }
     return () => clearInterval(id);
   }, [config.useLiveLocation]);
+
+  async function activateLiveLocation() {
+    setLocBusy(true);
+    setLocHint("Pidiendo permiso de ubicación…");
+    onChange({ useLiveLocation: true });
+    try {
+      const result = await requestLocationAccess();
+      if (result.ok && result.location) {
+        setLocLabel(result.location.label);
+        setLocHint(`Ubicación activa: ${result.location.label}`);
+        onNotify?.(
+          "Ubicación",
+          `Listo — te ubico en ${result.location.label}`,
+          "success",
+        );
+        onSave();
+        return;
+      }
+      setLocLabel("");
+      setLocHint(result.error || "Sin permiso");
+      void invoke("open_privacy_settings", { pane: "location" }).catch(
+        () => undefined,
+      );
+      onNotify?.(
+        "Ubicación",
+        result.error ||
+          "Activa MORI AI en Ajustes del Sistema → Privacidad → Ubicación.",
+        "info",
+      );
+    } finally {
+      setLocBusy(false);
+    }
+  }
 
   async function importVoice(path = sourcePath) {
     setImporting(true);
@@ -295,8 +330,31 @@ export function SettingsPanel({
           className="text-xs tracking-[0.14em] uppercase"
           style={{ color: "var(--mori-cyan)", fontFamily: "var(--mori-font-display)" }}
         >
-          Ubicación y permisos del Mac
+          Mi ubicación
         </div>
+        <p className="text-xs leading-relaxed" style={{ color: "var(--mori-muted)" }}>
+          Para clima y “dónde estoy”, MORI necesita tu GPS. Pulsa el botón: macOS
+          pedirá permiso. Si ya lo denegaste, abre Privacidad → Ubicación y activa
+          MORI AI.
+        </p>
+        <button
+          className="mori-btn mori-btn-primary w-full"
+          type="button"
+          disabled={locBusy}
+          onClick={() => void activateLiveLocation()}
+        >
+          {locBusy ? "Activando ubicación…" : "Activar mi ubicación"}
+        </button>
+        {locLabel ? (
+          <p className="text-sm" style={{ color: "var(--mori-teal)" }}>
+            Ahora te ubico en: <strong>{locLabel}</strong>
+          </p>
+        ) : null}
+        {locHint ? (
+          <p className="text-xs leading-relaxed" style={{ color: "var(--mori-muted)" }}>
+            {locHint}
+          </p>
+        ) : null}
         <label className="flex items-center gap-3 text-sm" style={{ color: "var(--mori-muted)" }}>
           <input
             type="checkbox"
@@ -305,11 +363,37 @@ export function SettingsPanel({
           />
           Usar ubicación en vivo (GPS) para clima y “dónde estoy”
         </label>
-        {locLabel && (
-          <p className="text-xs" style={{ color: "var(--mori-teal)" }}>
-            Ahora: {locLabel}
-          </p>
-        )}
+        <button
+          className="mori-btn"
+          type="button"
+          onClick={() => {
+            void invoke("open_privacy_settings", { pane: "location" })
+              .then(() =>
+                onNotify?.(
+                  "Ubicación",
+                  "Ajustes → Privacidad → Ubicación. Activa MORI AI.",
+                  "info",
+                ),
+              )
+              .catch((err) =>
+                onNotify?.("Ubicación", (err as Error).message, "error"),
+              );
+          }}
+        >
+          Abrir Privacidad → Ubicación
+        </button>
+      </div>
+
+      <div
+        className="space-y-3 rounded-2xl p-4"
+        style={{ border: "1px solid var(--mori-border)" }}
+      >
+        <div
+          className="text-xs tracking-[0.14em] uppercase"
+          style={{ color: "var(--mori-cyan)", fontFamily: "var(--mori-font-display)" }}
+        >
+          Permisos del Mac
+        </div>
         <p
           className="text-sm font-medium"
           style={{ color: axOk ? "var(--mori-teal)" : "#e85d4c" }}
@@ -356,25 +440,6 @@ export function SettingsPanel({
             }}
           >
             Pedir Automatización
-          </button>
-          <button
-            className="mori-btn"
-            type="button"
-            onClick={() => {
-              void getLiveLocation(true).then((l) => {
-                setLocLabel(l?.label || "sin permiso");
-                if (!l) {
-                  void invoke("open_privacy_settings", { pane: "location" });
-                  onNotify?.(
-                    "Ubicación",
-                    "Concede ubicación a MORI AI en Privacidad del Mac.",
-                    "info",
-                  );
-                }
-              });
-            }}
-          >
-            Probar ubicación
           </button>
           <button
             className="mori-btn"
