@@ -38,6 +38,7 @@ pub fn run() {
             commands::overlay::hide_overlay,
             commands::overlay::set_overlay_mode,
             commands::overlay::set_island_wide,
+            commands::overlay::overlay_accept_clicks,
             commands::overlay::move_overlay,
             commands::overlay::get_cursor_pos,
             commands::overlay::hide_main_window,

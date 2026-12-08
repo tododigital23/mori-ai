@@ -11,6 +11,8 @@ import "../styles/theme.css";
 
 async function openExtended() {
   try {
+    // Stop island mic keepalive path before handing to main
+    await emit("mori://island-expanded");
     voiceEngine.stopAlwaysOn();
     await realtimeVoice.stop().catch(() => undefined);
     await emit("mori://mic-handed-to-main");
@@ -18,6 +20,13 @@ async function openExtended() {
     await emit("mori://expanded");
   } catch (err) {
     console.error("show_main_window", err);
+    // Retry once — companion park can race with first show
+    try {
+      await invoke("show_main_window");
+      await emit("mori://expanded");
+    } catch (err2) {
+      console.error("show_main_window.retry", err2);
+    }
   }
 }
 
@@ -34,7 +43,6 @@ export default function OverlayApp() {
     null,
   );
   const [timerLabel, setTimerLabel] = useState("");
-  const lastClick = useRef(0);
   const dragTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const statusClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flashClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -42,6 +50,8 @@ export default function OverlayApp() {
   const islandRef = useRef<HTMLDivElement | null>(null);
   const workBusyRef = useRef(false);
   const pendingTranscriptRef = useRef<string | null>(null);
+  /** When true, do not steal mic back from the extended window. */
+  const expandedRef = useRef(false);
 
   const active =
     state === "listening" ||
@@ -147,7 +157,14 @@ export default function OverlayApp() {
         statusClearRef.current = setTimeout(() => setStatus(""), 2800);
         flashClearRef.current = setTimeout(() => setFlash(null), 1600);
       }),
+      listen("mori://island-expanded", () => {
+        expandedRef.current = true;
+      }),
+      listen("mori://island-companion", () => {
+        expandedRef.current = false;
+      }),
       listen<MoriConfig>("mori://mic-start", async (e) => {
+        expandedRef.current = false;
         cfgRef.current = e.payload;
         try {
           await realtimeVoice.stop().catch(() => undefined);
@@ -236,6 +253,7 @@ export default function OverlayApp() {
         }
       }),
       listen("mori://mic-keepalive", () => {
+        if (expandedRef.current) return;
         if (realtimeVoice.isActive()) return;
         if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
           return;
@@ -249,10 +267,13 @@ export default function OverlayApp() {
     ];
 
     void emit("mori://overlay-ready");
+    // Ensure clicks work even if a prior park left ignore-cursor on
+    void invoke("overlay_accept_clicks").catch(() => undefined);
     // Pin once on boot — do NOT re-pin on a timer (that undoes drag / voice move)
     void invoke("move_overlay", { direction: "island" }).catch(() => undefined);
 
     const keep = window.setInterval(() => {
+      if (expandedRef.current) return;
       if (realtimeVoice.isActive()) return;
       if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
         return;
@@ -348,18 +369,23 @@ export default function OverlayApp() {
       ]
         .filter(Boolean)
         .join(" ")}
-      data-tauri-drag-region
-      title="Doble clic = chat / ajustes · Arrastra para mover"
+      title="Clic = abrir panel · Arrastra el borde para mover"
       style={
         {
           "--mori-amp": String(Math.min(1, Math.max(0, amp))),
+          // Solid hit target — transparent pixels on macOS pass clicks through
+          background: "#000",
+          pointerEvents: "auto",
         } as CSSProperties
       }
-      onMouseDown={() => {
+      onMouseDown={(e) => {
+        // Only drag from the left grip — clicks elsewhere open the panel
+        const target = e.target as HTMLElement | null;
+        if (!target?.closest?.("[data-mori-drag]")) return;
         if (dragTimer.current) clearTimeout(dragTimer.current);
         dragTimer.current = setTimeout(() => {
           void getCurrentWindow().startDragging();
-        }, 220);
+        }, 160);
       }}
       onMouseUp={() => {
         if (dragTimer.current) {
@@ -373,26 +399,14 @@ export default function OverlayApp() {
           dragTimer.current = null;
         }
       }}
-      onClick={() => {
-        const now = Date.now();
-        if (now - lastClick.current < 380) {
-          if (dragTimer.current) {
-            clearTimeout(dragTimer.current);
-            dragTimer.current = null;
-          }
-          void openExtended();
-          lastClick.current = 0;
-          return;
-        }
-        lastClick.current = now;
-      }}
-      onDoubleClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
+      onClick={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.("[data-mori-drag]")) return;
         if (dragTimer.current) {
           clearTimeout(dragTimer.current);
           dragTimer.current = null;
         }
+        // Single click opens full panel (double-click was unreliable with drag)
         void openExtended();
       }}
       onContextMenu={(e) => {
@@ -400,7 +414,14 @@ export default function OverlayApp() {
         void openExtended();
       }}
     >
-      <div className="mori-island-inner" data-tauri-drag-region>
+      <div className="mori-island-inner">
+        <span
+          className="mori-island-grip"
+          data-mori-drag
+          data-tauri-drag-region
+          title="Arrastrar"
+          aria-hidden
+        />
         {flash ? (
           <span
             className={`mori-island-check ${flash.ok ? "mori-island-check--ok" : "mori-island-check--alert"}`}

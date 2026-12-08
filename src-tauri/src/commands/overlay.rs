@@ -261,6 +261,16 @@ fn place_overlay_sized(
     Ok(())
 }
 
+/// Ensure the island receives mouse clicks (never click-through).
+#[tauri::command]
+pub fn overlay_accept_clicks(app: AppHandle) -> Result<(), String> {
+    let overlay = get_overlay(&app)?;
+    let _ = overlay.set_ignore_cursor_events(false);
+    set_ignores_mouse(&overlay, false);
+    pin_island_chrome(&overlay);
+    Ok(())
+}
+
 /// Pin the capsule INTO the menu bar (top-center). The window itself is the island.
 fn place_island_on_menu_bar(overlay: &WebviewWindow) -> Result<(), String> {
     pin_island(overlay, false)
@@ -327,6 +337,8 @@ fn pin_island_cocoa_main(overlay: &WebviewWindow, w: f64, h: f64) -> Result<(), 
         ns.setSharingType(NSWindowSharingType::ReadOnly);
         ns.setHasShadow(false);
         ns.setOpaque(false);
+        // Critical: transparent overlay must still receive clicks
+        ns.setIgnoresMouseEvents(false);
 
         let mtm = MainThreadMarker::new().ok_or_else(|| "not on main thread".to_string())?;
         let screen = ns
@@ -340,12 +352,11 @@ fn pin_island_cocoa_main(overlay: &WebviewWindow, w: f64, h: f64) -> Result<(), 
         let screen_top = frame.origin.y + frame.size.height;
         let visible_top = visible.origin.y + visible.size.height;
         let band = (screen_top - visible_top).max(0.0);
-        let cocoa_y = if band >= h * 0.8 {
-            // Center the capsule inside the menu-bar strip
-            let mid = (screen_top + visible_top) * 0.5;
-            mid - h * 0.5
+        // Sit mostly in the menu bar, but hang 4px into the desktop so clicks
+        // aren't eaten by the system menu bar hit-target.
+        let cocoa_y = if band >= 8.0 {
+            (visible_top - 4.0).min(screen_top - h)
         } else {
-            // Fallback: top edge flush with top of screen (overlap menu bar)
             screen_top - h
         };
 
@@ -487,6 +498,8 @@ fn resize_island_in_place(overlay: &WebviewWindow, wide: bool) -> Result<(), Str
 /// Raise into the menu-bar / status layer so content is IN the bar island.
 fn pin_island_chrome(overlay: &WebviewWindow) {
     let _ = overlay.set_always_on_top(true);
+    let _ = overlay.set_ignore_cursor_events(false);
+    set_ignores_mouse(overlay, false);
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{
@@ -508,6 +521,7 @@ fn pin_island_chrome(overlay: &WebviewWindow) {
                 ns.setSharingType(NSWindowSharingType::ReadOnly);
                 ns.setHasShadow(false);
                 ns.setOpaque(false);
+                ns.setIgnoresMouseEvents(false);
             },
             _ => {}
         }

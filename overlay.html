@@ -13,7 +13,9 @@
         margin: 0;
         padding: 0;
         overflow: hidden;
-        background: transparent !important;
+        /* Near-black fill so macOS hit-tests the island (fully transparent = click-through) */
+        background: #000 !important;
+        pointer-events: auto !important;
       }
       body::before {
         display: none !important;

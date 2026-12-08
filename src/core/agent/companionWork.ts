@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import {
   assistantName,
   parseVoiceCommand,
@@ -44,6 +45,32 @@ export async function runCompanionWork(
   };
 
   const ask = (named || raw).trim();
+
+  // Wake / sleep on the island itself (don't depend on parked main)
+  if (cmd.type === "activate") {
+    try {
+      voiceEngine.pauseListening();
+      await flashIslandOk("Activa");
+      await emit("mori://assistant-active", true);
+      await say("Aquí estoy. Te escucho.");
+      return true;
+    } catch {
+      voiceEngine.resumeListening();
+      return true;
+    }
+  }
+  if (cmd.type === "deactivate") {
+    try {
+      voiceEngine.pauseListening();
+      await flashIslandOk("Dormida");
+      await emit("mori://assistant-active", false);
+      await say("Me voy a dormir. Llámame cuando me necesites.");
+      return true;
+    } catch {
+      voiceEngine.resumeListening();
+      return true;
+    }
+  }
 
   // Troko day loop before free chat / brain
   const dayCmd =
@@ -110,7 +137,15 @@ export async function runCompanionWork(
         return true;
       }
     }
-    if (config.apiKey && config.allowCloudChat !== true && ask.length >= 2) {
+    // Don't lecture on every ambient phrase — only when it looks like a real question
+    if (
+      config.apiKey &&
+      config.allowCloudChat !== true &&
+      ask.length >= 8 &&
+      /\?|^(por\s+que|porque|que\s+es|qué\s+es|como\s+|cómo\s+|expl[ií]ca|dime)/i.test(
+        ask,
+      )
+    ) {
       voiceEngine.pauseListening();
       await say(
         "Chat en la nube está desactivado. Actívalo en Ajustes → Privacidad, o dame una orden: tarea, enfoque, ordenar escritorio…",
@@ -186,7 +221,10 @@ export async function runCompanionWork(
 
     if (cmd.type === "settings") {
       await say("Abro el panel.");
+      await emit("mori://island-expanded");
+      voiceEngine.stopAlwaysOn();
       await invoke("show_main_window");
+      await emit("mori://expanded");
       return true;
     }
 
@@ -253,12 +291,6 @@ export async function runCompanionWork(
       await invoke("desktop_action", { action: cmd.action });
       await flashIslandOk("Listo");
       return true;
-    }
-
-    if (cmd.type === "activate" || cmd.type === "deactivate") {
-      // Let main own activate state machine — unmute so main can hear follow-ups
-      voiceEngine.resumeListening();
-      return false;
     }
 
     voiceEngine.resumeListening();

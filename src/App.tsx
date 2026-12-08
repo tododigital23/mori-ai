@@ -187,6 +187,7 @@ export default function App() {
         // Park main, then hand voice to overlay (Realtime or classic pipeline)
         setAvatarState("listening");
         try {
+          await emit("mori://island-companion");
           await invoke("set_overlay_mode", { mode: cfg.overlayMode || "floating" });
           await invoke("hide_main_window");
           if (cfg.autoListen !== false) {
@@ -278,11 +279,19 @@ export default function App() {
           void voiceEngine.switchToRemoteHost(configRef.current);
         }
       }),
+      listen<boolean>("mori://assistant-active", (e) => {
+        const on = !!e.payload;
+        setAssistantActive(on);
+        activeRef.current = on;
+        setAvatarState(on ? "listening" : "idle");
+      }),
       listen("mori://expanded", () => {
         busyRef.current = false;
         void (async () => {
           try {
             await emit("mori://realtime-stop");
+            // Make sure main is really up (island click path)
+            await invoke("show_main_window").catch(() => undefined);
             const mode = await startLocalVoice(configRef.current);
             setAvatarState("listening");
             if (mode === "pipeline") voiceEngine.resumeListening();
@@ -449,6 +458,7 @@ export default function App() {
     await persistConfig(next);
     configRef.current = next;
     try {
+      await emit("mori://island-companion");
       await applyOverlay("floating");
       await invoke("hide_main_window");
       if (next.autoListen !== false) {
