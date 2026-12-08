@@ -190,21 +190,33 @@ export default function OverlayApp() {
       listen("mori://island-companion", () => {
         expandedRef.current = false;
       }),
-      listen<boolean>("mori://assistant-active", (e) => {
-        assistantActiveRef.current = !!e.payload;
-        setState(e.payload ? "listening" : "idle");
-        if (e.payload) {
+      listen<boolean>("mori://assistant-active", async (e) => {
+        const on = !!e.payload;
+        assistantActiveRef.current = on;
+        if (statusClearRef.current) clearTimeout(statusClearRef.current);
+        if (on) {
+          voiceEngine.arm();
+          setState("listening");
           setStatus("Activa");
+          statusClearRef.current = setTimeout(() => setStatus(""), 2200);
+          if (cfgRef.current && !expandedRef.current) {
+            await voiceEngine.startAlwaysOn(cfgRef.current).catch(() => undefined);
+          }
         } else {
           setStatus("Dormida");
+          statusClearRef.current = setTimeout(() => setStatus(""), 2200);
+          setState("idle");
+          // Hard mic off — no wake-word while sleeping
+          voiceEngine.sleepFully();
+          await realtimeVoice.stop().catch(() => undefined);
         }
-        if (statusClearRef.current) clearTimeout(statusClearRef.current);
-        statusClearRef.current = setTimeout(() => setStatus(""), 2200);
       }),
       listen<MoriConfig>("mori://mic-start", async (e) => {
+        if (!assistantActiveRef.current) return;
         expandedRef.current = false;
         cfgRef.current = e.payload;
         try {
+          voiceEngine.arm();
           await realtimeVoice.stop().catch(() => undefined);
           await voiceEngine.startAlwaysOn(e.payload);
           setState("listening");
@@ -252,31 +264,37 @@ export default function OverlayApp() {
         void realtimeVoice.stop();
       }),
       listen<MoriConfig>("mori://mic-force", async (e) => {
+        if (!assistantActiveRef.current) return;
         cfgRef.current = e.payload;
+        voiceEngine.arm();
         voiceEngine.forceWakeWordListen(e.payload);
         setState("listening");
       }),
       listen<MoriConfig>("mori://mic-config", async (e) => {
         cfgRef.current = e.payload;
-        if (!e.payload) return;
-        // Recover missed mic-start: start even if alwaysOn looks false
+        if (!e.payload || !assistantActiveRef.current) return;
         if (!voiceEngine.isAlwaysOn()) {
+          voiceEngine.arm();
           await voiceEngine.startAlwaysOn(e.payload).catch(() => undefined);
           setState("listening");
         }
       }),
       listen("mori://mic-stop", () => {
-        voiceEngine.stopAlwaysOn();
+        voiceEngine.sleepFully();
         setState("idle");
       }),
       listen("mori://mic-pause", () => voiceEngine.pauseListening()),
       listen("mori://mic-resume", () => {
+        if (!assistantActiveRef.current) return;
         if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
           return;
         }
         voiceEngine.resumeListening();
       }),
-      listen("mori://mic-unstick", () => voiceEngine.unstick()),
+      listen("mori://mic-unstick", () => {
+        if (!assistantActiveRef.current) return;
+        voiceEngine.unstick();
+      }),
       listen<{ config: MoriConfig; text: string }>("mori://speak", async (e) => {
         try {
           await voiceEngine.speak(e.payload.config, e.payload.text);
@@ -291,7 +309,7 @@ export default function OverlayApp() {
         }
       }),
       listen("mori://mic-keepalive", () => {
-        if (expandedRef.current) return;
+        if (!assistantActiveRef.current || expandedRef.current) return;
         if (realtimeVoice.isActive()) return;
         if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
           return;
@@ -311,7 +329,7 @@ export default function OverlayApp() {
     void invoke("move_overlay", { direction: "island" }).catch(() => undefined);
 
     const keep = window.setInterval(() => {
-      if (expandedRef.current) return;
+      if (!assistantActiveRef.current || expandedRef.current) return;
       if (realtimeVoice.isActive()) return;
       if (workBusyRef.current || voiceEngine.isSpeaking() || voiceEngine.isHandling()) {
         return;

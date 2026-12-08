@@ -74,9 +74,34 @@ export class VoiceEngine {
    * Main parks invisible and only handles commands — otherwise macOS suspends the mic.
    */
   private remoteHost = false;
+  /**
+   * When false, assistant is fully asleep: no mic, no wake-word, no keepalive reclaim.
+   * User must press Activar / hotkey / voice only while already armed.
+   */
+  private armed = true;
 
   setListeners(listeners: VoiceListener) {
     this.listeners = { ...this.listeners, ...listeners };
+  }
+
+  isArmed() {
+    return this.armed;
+  }
+
+  /** Full sleep — releases the mic (orange menu-bar indicator goes away). */
+  sleepFully() {
+    this.armed = false;
+    this.handling = false;
+    this.ignoreInput = true;
+    this.stopSpeaking();
+    this.stopAlwaysOn();
+    this.clearRemoteHost();
+  }
+
+  /** Allow mic again (call before startAlwaysOn / companion voice). */
+  arm() {
+    this.armed = true;
+    this.ignoreInput = false;
   }
 
   isSpeaking() {
@@ -118,6 +143,7 @@ export class VoiceEngine {
 
   /** Hand mic to the floating overlay (modo solo icono / pipeline). */
   async switchToRemoteHost(config: MoriConfig) {
+    if (!this.armed) return;
     const already = this.remoteHost && this.alwaysOn;
     this.config = config;
     this.remoteHost = true;
@@ -150,6 +176,7 @@ export class VoiceEngine {
   }
 
   async startAlwaysOn(config: MoriConfig) {
+    if (!this.armed) return;
     this.config = config;
     this.alwaysOn = true;
     this.ignoreInput = false;
@@ -197,7 +224,7 @@ export class VoiceEngine {
   }
 
   resumeListening() {
-    if (!this.alwaysOn) return;
+    if (!this.armed || !this.alwaysOn) return;
     this.handling = false;
     this.ignoreInput = false;
     this.ignoreSince = 0;
@@ -222,6 +249,7 @@ export class VoiceEngine {
 
   /** Hard recovery when the pipeline freezes mid-command. */
   unstick() {
+    if (!this.armed) return;
     this.speaking = false;
     this.processing = false;
     this.handling = false;
@@ -241,6 +269,7 @@ export class VoiceEngine {
   }
 
   forceWakeWordListen(config?: MoriConfig) {
+    if (!this.armed) return;
     if (config) this.config = config;
     this.alwaysOn = true;
     this.handling = false;

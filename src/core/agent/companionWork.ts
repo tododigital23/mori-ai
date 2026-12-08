@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import {
   assistantName,
-  isSleepWakeCommand,
   parseVoiceCommand,
   stripAssistantName,
 } from "../commands/voiceCommands";
@@ -51,30 +50,17 @@ export async function runCompanionWork(
 
   const ask = (named || raw).trim();
 
-  // ── Sleep mode: mic stays on for wake word ONLY ──
+  // ── Sleep mode: mic should be off; ignore any stray transcript ──
   if (!assistantOn) {
-    if (isSleepWakeCommand(raw, config) || isSleepWakeCommand(named || "", config)) {
-      try {
-        voiceEngine.pauseListening();
-        await flashIslandOk("Activa");
-        await emit("mori://assistant-active", true);
-        await say("Aquí estoy. Te escucho.");
-        return true;
-      } catch {
-        voiceEngine.resumeListening();
-        return "silent";
-      }
-    }
-    // Ignore ambient speech — do not run commands, do not talk, do not forward
     agentLog("companion.sleep.ignore", raw.slice(0, 80));
-    voiceEngine.resumeListening();
+    voiceEngine.sleepFully();
     return "silent";
   }
 
   // Wake / sleep on the island itself (don't depend on parked main)
   if (cmd.type === "activate") {
     try {
-      voiceEngine.pauseListening();
+      voiceEngine.arm();
       await flashIslandOk("Activa");
       await emit("mori://assistant-active", true);
       await say("Aquí estoy. Te escucho.");
@@ -89,10 +75,14 @@ export async function runCompanionWork(
       voiceEngine.pauseListening();
       await flashIslandOk("Dormida");
       await emit("mori://assistant-active", false);
-      await say("Me voy a dormir. Di mi nombre y activa cuando me necesites.");
+      // Speak first (mic still on), then hard-stop — no wake-word listening
+      await say("Me voy a dormir. Pulsa Activar cuando me necesites.");
+      voiceEngine.sleepFully();
+      await emit("mori://mic-stop");
       return true;
     } catch {
-      voiceEngine.resumeListening();
+      voiceEngine.sleepFully();
+      void emit("mori://mic-stop");
       return true;
     }
   }

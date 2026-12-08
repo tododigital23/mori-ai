@@ -19,7 +19,6 @@ import {
   assistantName,
   describeMoveDirection,
   detectMoveDirection,
-  isSleepWakeCommand,
   parseVoiceCommand,
   mentionsAssistantName,
   stripAssistantName,
@@ -221,6 +220,8 @@ export default function App() {
 
     const revive = () => {
       if (busyRef.current) return;
+      // Fully asleep — never reclaim the mic
+      if (!activeRef.current || !voiceEngine.isArmed()) return;
       if (voiceEngine.isRemoteHost()) {
         // Re-assert ownership without force-unmuting mid island turn
         void (async () => {
@@ -229,7 +230,7 @@ export default function App() {
           } catch {
             // ignore
           }
-          if (!busyRef.current) {
+          if (!busyRef.current && activeRef.current) {
             void emit("mori://mic-keepalive");
           }
           void invoke("wake_for_work").catch(() => undefined);
@@ -427,29 +428,59 @@ export default function App() {
     return `${name} · hola ${config.userName}`;
   }, [config.userName, name]);
 
+  async function wakeAssistant(announce = true) {
+    const cfg = configRef.current;
+    const n = assistantName(cfg);
+    setAssistantActive(true);
+    activeRef.current = true;
+    voiceEngine.arm();
+    void emit("mori://assistant-active", true);
+    setListening(true);
+    setAvatarState("listening");
+    void emit("mori://avatar-state", "listening");
+    try {
+      if (cfg.overlayMode !== "window") {
+        await startCompanionVoice(cfg);
+      } else {
+        await voiceEngine.startAlwaysOn(cfg);
+      }
+    } catch {
+      voiceEngine.forceWakeWordListen(cfg);
+    }
+    notify(n, "Activa. Escuchando.", "success");
+    if (announce) void voiceEngine.speak(cfg, `Hola, soy ${n}. Dime.`);
+  }
+
+  async function sleepAssistant(
+    announce = true,
+    spoken = "Vale, me voy a dormir.",
+  ) {
+    const cfg = configRef.current;
+    const n = assistantName(cfg);
+    setAssistantActive(false);
+    activeRef.current = false;
+    setListening(false);
+    setAvatarState("idle");
+    void emit("mori://avatar-state", "idle");
+    void emit("mori://assistant-active", false);
+    notify(n, "Durmiendo. Pulsa Activar para despertarme.", "info");
+    // Speak while still armed, then release mic completely (no wake-word listen)
+    if (announce && cfg.speakReplies !== false && spoken.trim()) {
+      try {
+        await voiceEngine.speak(cfg, spoken);
+      } catch {
+        // ignore
+      }
+    }
+    voiceEngine.sleepFully();
+    void emit("mori://mic-stop");
+    void realtimeVoice.stop().catch(() => undefined);
+  }
+
   function toggleAssistantActive(force?: boolean) {
     const next = force ?? !activeRef.current;
-    setAssistantActive(next);
-    activeRef.current = next;
-    void emit("mori://assistant-active", next);
-    const n = assistantName(configRef.current);
-    const cfg = configRef.current;
-    if (next) {
-      notify(n, "Activa. Escuchando.", "success");
-      setListening(true);
-      setAvatarState("listening");
-      voiceEngine.forceWakeWordListen(cfg);
-      void voiceEngine.speak(cfg, `Hola, soy ${n}. Dime.`);
-    } else {
-      notify(n, `Durmiendo. Di “${n} activa” para despertarme.`, "info");
-      setListening(false);
-      setAvatarState("idle");
-      voiceEngine.forceWakeWordListen(cfg);
-      void voiceEngine.speak(
-        cfg,
-        `Vale, me voy a dormir. Di “${n} activa” cuando me necesites.`,
-      );
-    }
+    if (next) void wakeAssistant(true);
+    else void sleepAssistant(true);
   }
 
   async function persistConfig(next: MoriConfig) {
@@ -575,23 +606,11 @@ export default function App() {
     // Island always shows what we heard (panel may be hidden).
     void emit("mori://island-status", trimmed.slice(0, 42));
 
-    // Sleep: only strict wake — never tip/speak on ambient noise (that felt “always on”)
+    // Sleep with mic off — voice wake is impossible; ignore any stray transcripts
     const pending = !!pendingConfirmRef.current;
     const named = mentionsAssistantName(trimmed, cfg);
     if (!activeRef.current && !pending) {
-      if (isSleepWakeCommand(trimmed, cfg)) {
-        setAssistantActive(true);
-        activeRef.current = true;
-        setListening(true);
-        setAvatarState("listening");
-        void emit("mori://avatar-state", "listening");
-        void emit("mori://assistant-active", true);
-        voiceEngine.forceWakeWordListen(cfg);
-        notify(assistantName(cfg), "Activa. Escuchando.", "success");
-        void pushAssistantReply(`Aquí estoy. Te escucho.`, trimmed);
-        return;
-      }
-      voiceEngine.resumeListening();
+      voiceEngine.sleepFully();
       return;
     }
 
@@ -755,20 +774,12 @@ export default function App() {
       return;
     }
 
-    // Wake / sleep always work (even when "desactivada")
     if (cmd.type === "activate") {
       if (activeRef.current) {
         voiceEngine.forceWakeWordListen(cfg);
         return;
       }
-      setAssistantActive(true);
-      activeRef.current = true;
-      setListening(true);
-      setAvatarState("listening");
-      void emit("mori://avatar-state", "listening");
-      void emit("mori://assistant-active", true);
-      voiceEngine.forceWakeWordListen(cfg); // mic ON immediately
-      notify(assistantName(cfg), "Activa. Escuchando.", "success");
+      void wakeAssistant(false);
       void pushAssistantReply(`Aquí estoy. Te escucho.`, trimmed);
       return;
     }
@@ -782,22 +793,23 @@ export default function App() {
           // ignore
         }
       }
-      setAssistantActive(false);
-      activeRef.current = false;
-      setListening(false);
-      setAvatarState("idle");
-      void emit("mori://avatar-state", "idle");
-      void emit("mori://assistant-active", false);
-      voiceEngine.forceWakeWordListen(cfg); // wake-word mic only
-      notify(
-        assistantName(cfg),
-        `Durmiendo. Di “${assistantName(cfg)} activa” para despertarme.`,
-        "info",
-      );
-      void pushAssistantReply(
-        `Me voy a dormir. Di “${assistantName(cfg)} activa” cuando me necesites.`,
-        trimmed,
-      );
+      const line = "Me voy a dormir. Pulsa Activar cuando me necesites.";
+      const userMsg: ChatMessage = {
+        id: uid(),
+        role: "user",
+        content: trimmed,
+        createdAt: new Date().toISOString(),
+      };
+      const assistantMsg: ChatMessage = {
+        id: uid(),
+        role: "assistant",
+        content: line,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((m) => [...m, userMsg, assistantMsg]);
+      void saveMessage(userMsg).catch(() => undefined);
+      void saveMessage(assistantMsg).catch(() => undefined);
+      void sleepAssistant(true, line);
       return;
     }
 
