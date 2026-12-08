@@ -315,8 +315,11 @@ export class VoiceEngine {
     }
 
     // Only skip local TTS when Realtime is actually connected (not just configured)
+    // Extra mute after TTS so her own voice isn't transcribed as a user turn
+    const echoGuardMs = Math.min(2800, 900 + spoken.length * 35);
+
     if (realtimeVoice.isActive()) {
-      this.cooldownUntil = performance.now() + 300;
+      this.cooldownUntil = performance.now() + echoGuardMs;
       this.resumeListening();
       return;
     }
@@ -348,7 +351,7 @@ export class VoiceEngine {
       } finally {
         this.speaking = false;
         this.listeners.onSpeakingChange?.(false);
-        this.cooldownUntil = performance.now() + 400;
+        this.cooldownUntil = performance.now() + echoGuardMs;
         this.resumeListening();
       }
       return;
@@ -365,7 +368,7 @@ export class VoiceEngine {
     const safety = setTimeout(() => {
       if (!this.speaking) return;
       this.stopSpeaking();
-      this.cooldownUntil = performance.now() + 400;
+      this.cooldownUntil = performance.now() + echoGuardMs;
       this.resumeListening();
     }, hardCapMs);
 
@@ -390,7 +393,7 @@ export class VoiceEngine {
       this.currentAudio = null;
       this.listeners.onAmplitude?.(0);
       this.listeners.onSpeakingChange?.(false);
-      this.cooldownUntil = performance.now() + 550;
+      this.cooldownUntil = performance.now() + echoGuardMs;
       this.resumeListening();
     }
   }
@@ -682,22 +685,22 @@ export class VoiceEngine {
         : Math.min(1, rms * 5),
     );
 
-    // Adapt to room, but don't chase every quiet hush (that made VAD “loca”)
+    // Track ambient floor slowly — never chase hush (phantom triggers)
     if (!this.inUtterance && !this.speaking && !this.processing) {
-      this.noiseFloor = this.noiseFloor * 0.97 + rms * 0.03;
-      this.noiseFloor = Math.min(0.014, Math.max(0.004, this.noiseFloor));
+      this.noiseFloor = this.noiseFloor * 0.98 + rms * 0.02;
+      this.noiseFloor = Math.min(0.02, Math.max(0.008, this.noiseFloor));
     }
-    // Start only on clear speech; stay open longer so Spanish phrases aren't chopped
+    // Strict start: clear voice only. Soft end so Spanish isn't chopped.
     const SPEECH_ON = Math.min(
-      0.028,
-      Math.max(0.012, this.noiseFloor * 2.6 + 0.006),
+      0.045,
+      Math.max(0.022, this.noiseFloor * 3.2 + 0.01),
     );
-    const SPEECH_OFF = SPEECH_ON * 0.55; // hysteresis — soft word endings still count
-    const START_HOLD_MS = 150;
-    const SILENCE_END_MS = 1100;
-    const MIN_SPEECH_MS = 280;
-    const MAX_UTTERANCE_MS = 20_000;
-    const MIN_PEAK = Math.max(0.014, SPEECH_ON * 0.9);
+    const SPEECH_OFF = SPEECH_ON * 0.5;
+    const START_HOLD_MS = 320; // was 150 — noise bursts were starting utterances
+    const SILENCE_END_MS = 900;
+    const MIN_SPEECH_MS = 450; // need real speech, not a click
+    const MAX_UTTERANCE_MS = 18_000;
+    const MIN_PEAK = Math.max(0.024, SPEECH_ON * 0.95);
     const cooling = now < this.cooldownUntil;
 
     if (
@@ -783,9 +786,9 @@ export class VoiceEngine {
     this.captureUntil = 0;
     const blob = new Blob(all, { type });
 
-    const tooSmall = blob.size < 600;
-    const tooQuiet = peak > 0 && peak < 0.01;
-    const tooShort = speechMs < 120;
+    const tooSmall = blob.size < 1200;
+    const tooQuiet = peak > 0 && peak < 0.02;
+    const tooShort = speechMs < 350;
     if (!this.config) {
       this.listeners.onError?.(
         new Error("Mic activo pero sin config/API — reinicia MORI AI"),
@@ -812,7 +815,7 @@ export class VoiceEngine {
         this.handling = true;
         this.ignoreInput = true;
         this.ignoreSince = performance.now();
-        this.cooldownUntil = performance.now() + 280;
+          this.cooldownUntil = performance.now() + 600;
         this.listeners.onTranscript?.(cleaned);
         if (this.unstickTimer) clearTimeout(this.unstickTimer);
         this.unstickTimer = setTimeout(() => {

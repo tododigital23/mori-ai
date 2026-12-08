@@ -26,6 +26,7 @@ import {
 import { detectDayCommand, runDayCommand } from "./core/day";
 import { correctWithDictionary } from "./core/voice/intelligence/correct";
 import { detectConversationIntent } from "./core/voice/intelligence/intent";
+import { looksLikeIntentionalSpeech } from "./core/voice/transcriptFilter";
 import { getLiveLocation, warmLocation } from "./core/info/location";
 import {
   extractAndStoreMemories,
@@ -95,7 +96,9 @@ export default function App() {
   const holdRef = useRef(false);
   const busyRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
-  const handleUserTextRef = useRef<(text: string) => Promise<void>>(async () => {});
+  const handleUserTextRef = useRef<
+    (text: string, opts?: { source?: "voice" | "typed" }) => Promise<void>
+  >(async () => {});
   const nameMissAtRef = useRef(0);
 
   useEffect(() => {
@@ -581,11 +584,16 @@ export default function App() {
       });
   }
 
-  async function handleUserText(text: string) {
+  async function handleUserText(
+    text: string,
+    opts?: { source?: "voice" | "typed" },
+  ) {
     if (!text.trim()) {
       voiceEngine.resumeListening();
       return;
     }
+
+    const fromVoice = opts?.source !== "typed";
 
     // Interrupt previous answer instead of ignoring the new question
     if (busy) {
@@ -603,9 +611,6 @@ export default function App() {
       return;
     }
 
-    // Island always shows what we heard (panel may be hidden).
-    void emit("mori://island-status", trimmed.slice(0, 42));
-
     // Sleep with mic off — voice wake is impossible; ignore any stray transcripts
     const pending = !!pendingConfirmRef.current;
     const named = mentionsAssistantName(trimmed, cfg);
@@ -622,6 +627,20 @@ export default function App() {
     if (cmd.type === "none" && withoutName !== trimmed) {
       cmd = parseVoiceCommand(withoutName, cfg);
     }
+
+    // Voice noise / Whisper hallucinations → do not start a conversation
+    if (
+      fromVoice &&
+      !pending &&
+      cmd.type === "none" &&
+      !looksLikeIntentionalSpeech(withoutName || trimmed)
+    ) {
+      voiceEngine.resumeListening();
+      return;
+    }
+
+    // Island shows only real turns
+    void emit("mori://island-status", trimmed.slice(0, 42));
     const isInstantCmd = cmd.type !== "none";
 
     // Heavy understandVoice ONLY for free chat (saves hundreds of ms on commands)
@@ -1321,7 +1340,7 @@ export default function App() {
               streaming={streaming}
               input={input}
               onInput={setInput}
-              onSend={() => void handleUserText(input)}
+              onSend={() => void handleUserText(input, { source: "typed" })}
               disabled={busy}
             />
           )}

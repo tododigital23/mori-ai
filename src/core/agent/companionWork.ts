@@ -9,6 +9,7 @@ import { detectDayCommand, runDayCommand } from "../day";
 import { flashIslandOk } from "../day/islandFlash";
 import { agentLog } from "../debugLog";
 import type { MoriConfig } from "../types";
+import { looksLikeIntentionalSpeech } from "../voice/transcriptFilter";
 import { voiceEngine } from "../voice/engine";
 
 /** true = did work (log to chat); "silent" = swallowed (sleep ignore); false = forward to main */
@@ -107,8 +108,14 @@ export async function runCompanionWork(
     }
   }
 
-  // Weather / time / date / where — answer on the island (no main/brain needed)
+  // Ambient / phantom STT → ignore (do not invent a conversation)
   if (cmd.type === "none") {
+    if (!looksLikeIntentionalSpeech(ask)) {
+      agentLog("companion.ignore.noise", ask.slice(0, 80));
+      voiceEngine.resumeListening();
+      return "silent";
+    }
+
     try {
       const { answerFastFact } = await import("../info/liveContext");
       const fact = await answerFastFact(
@@ -128,9 +135,14 @@ export async function runCompanionWork(
       agentLog("companion.fact.err", (err as Error).message);
     }
 
-    // Free chat → only if user allowed cloud (privacy posture)
+    // Free chat → only if opted-in AND looks like a real question
     const cloudOk = config.allowCloudChat === true && Boolean(config.apiKey);
-    if (cloudOk && ask.length >= 2) {
+    const realQuestion =
+      /\?/.test(ask) ||
+      /\b(por\s+que|porque|expl[ií]ca|dime|que\s+es|qué\s+es|como\s+|cómo\s+)/i.test(
+        ask,
+      );
+    if (cloudOk && realQuestion && ask.split(/\s+/).length >= 3) {
       try {
         voiceEngine.pauseListening();
         const { runBrainTurn } = await import("../ai/brain");
@@ -152,21 +164,10 @@ export async function runCompanionWork(
         return true;
       }
     }
-    if (
-      config.apiKey &&
-      config.allowCloudChat !== true &&
-      ask.length >= 8 &&
-      /\?|^(por\s+que|porque|que\s+es|qué\s+es|como\s+|cómo\s+|expl[ií]ca|dime)/i.test(
-        ask,
-      )
-    ) {
-      voiceEngine.pauseListening();
-      await say(
-        "Chat en la nube está desactivado. Actívalo en Ajustes → Privacidad, o dame una orden: tarea, enfoque, ordenar escritorio…",
-      );
-      return true;
-    }
-    return false;
+    // No clear command / fact / question → stay quiet
+    agentLog("companion.ignore.no-cmd", ask.slice(0, 80));
+    voiceEngine.resumeListening();
+    return "silent";
   }
 
   try {
