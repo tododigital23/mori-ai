@@ -942,7 +942,7 @@ export class VoiceEngine {
       prompt:
         `Transcripción literal en español de España (castellano). Asistente: ${name}. ${vocab} ` +
         `Comandos típicos: activa, desactiva, anota una tarea, enfoque, ordena el escritorio, ` +
-        `abre Telegram, escribe en Notas, temporizador, resumen. ` +
+        `abre Telegram (no “habre teléfonos”), cierra Telegram, escribe en Notas, temporizador, resumen. ` +
         `Si solo hay ruido o silencio, responde vacío. No inventes “gracias”, subtítulos ni inglés.`,
     });
   }

@@ -81,7 +81,7 @@ export function looksLikeIntentionalSpeech(text: string): boolean {
   }
   // Clear command / question / greeting shape
   if (
-    /\b(abre|abrir|cierra|cerrar|escribe|anota|apunta|actualiza|ordena|enfoca|temporizador|busca|mueve|pegar|copia|lee|dime|pon|quita|activa|desactiva|recordatorio|tarea|brew|hola|buenas)\b/.test(
+    /\b(abre|abrir|habre|hable|apre|cierra|cerrar|escribe|anota|apunta|actualiza|ordena|enfoca|temporizador|busca|mueve|pegar|copia|lee|dime|pon|quita|activa|desactiva|recordatorio|tarea|brew|hola|buenas|telegram|telefonos?)\b/.test(
       lower,
     )
   ) {

@@ -71,8 +71,15 @@ function migrate(saved: Partial<MoriConfig> | undefined): MoriConfig {
     // Prefer cloud brain when API key exists — Ollama-down was breaking avatar
     merged.voiceBackend = merged.apiKey ? "cloud" : "local";
   }
-  // Heal stuck “local” with API key but no working Ollama: keep hybrid via syncAiProvider
-  // (do not force-rewrite user’s choice; Hybrid handles fallback).
+  // Heal stuck “local” + API key + no local STT: Ollama-down logged companion.brain.err
+  // and made the island feel broken. Prefer cloud; user can switch back in Ajustes.
+  if (
+    merged.voiceBackend === "local" &&
+    (merged.apiKey || "").trim() &&
+    !(merged.localSttUrl || "").trim()
+  ) {
+    merged.voiceBackend = "cloud";
+  }
   if (!merged.localLlmUrl) merged.localLlmUrl = DEFAULT_CONFIG.localLlmUrl;
   if (!merged.localLlmModel) merged.localLlmModel = DEFAULT_CONFIG.localLlmModel;
   if (typeof merged.localSttUrl !== "string") merged.localSttUrl = "";
